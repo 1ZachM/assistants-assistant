@@ -4,9 +4,11 @@ An Android Kotlin + Jetpack Compose voice assistant powered by **Android Speech-
 
 ## Features
 
-1. **Hardware Button & Customizable Voice Wake Triggers**
+1. **Hardware Button, Voice Wake & Conversational Follow-Up Timing**
    - **Hardware button trigger** (works system-wide via AccessibilityService, plus in-app fallback): Double-tap Volume Up, Double-tap Volume Down, Long-press Volume Up, Long-press Volume Down, or Volume Up + Down chord.
-   - **Hands-free voice wake phrase** (foreground microphone listener): Customize any wake name or comma-separated phrases (e.g. `"okay friday, hey friday"`, `"hey jarvis"`, `"computer"`). Say the phrase alone to open the mic, or chain an inline command directly (e.g. `"okay Friday navigate to home"`).
+   - **Hands-free voice wake phrase** (foreground microphone listener): Customize any wake name or comma-separated phrases (e.g. `"okay friday, hey friday"`, `"hey jarvis"`, `"computer"`). Automatically releases its `SpeechRecognizer` whenever you tap the mic button or trigger active capture so it never conflicts with `ERROR_RECOGNIZER_BUSY`.
+   - **Conversational Follow-Up Timing:** Inline timing selector right above the input/speech bar (`Off`, `5s`, `8s`, `12s`, `15s`, `20s`, `30s`) automatically reopens the mic after replies for natural multi-turn conversations (say `"thanks"` or `"that's all"` to end).
+   - **TTS Voice Controls:** Adjust **TTS Speed**, **TTS Pitch**, and pick any installed Android **TTS Voice** (local or network) in **Settings → Voice, TTS & Conversation Timing**.
    - **External / Tasker Broadcast Triggers:** Trigger voice listening (`com.assistant.gemini.ACTION_TRIGGER_VOICE`) or run a text command (`com.assistant.gemini.ACTION_RUN_COMMAND` with extra `command`).
 
 2. **Apps Tab (Checkbox Selection & Direct Per-App Settings)**
@@ -27,11 +29,13 @@ An Android Kotlin + Jetpack Compose voice assistant powered by **Android Speech-
    - AI tool `porter_device_action` supports Wi-Fi/Bluetooth toggles, Android `settings get/put`, force-stopping/launching apps, `input tap/swipe/text/keyevent`, package listing, and shell commands (with configurable Yes/No confirmation for mutating/shell actions).
    - Includes a one-tap **Enable Accessibility via Porter** helper in Settings.
 
-6. **Confirmation Policy**
-   - Telegram messages (and mutating Porter commands when enabled) **ask for confirmation by default** (spoken *"Yes"* / *"No"* with auto-reopened mic, or **Confirm / Cancel** buttons).
-   - Saying **"send immediately"**, **"run immediately"**, **"without asking"**, or **"skip confirmation"** bypasses confirmation.
+6. **Built-In Error Log & Bug Reporting System**
+   - Persistent ring-buffer error/activity log + uncaught crash capture in **Settings → Error Log & Bug Report** (with live `Errors: N` shortcut pill on the main screen).
+   - Automatically redacts API keys, Bearer tokens, and secrets before saving or exporting.
+   - Filter logs (`Errors`, `Warn+`, `All`), copy or share a Markdown diagnostic report, or open a pre-filled **GitHub Bug Report** with one tap.
 
-7. **Dual Telegram Engines & OsmAnd Navigation**
+7. **Confirmation Policy, Dual Telegram Engines & OsmAnd Navigation**
+   - Telegram messages (and mutating Porter commands when enabled) **ask for confirmation by default**; saying **"send immediately"**, **"run immediately"**, or **"without asking"** bypasses confirmation.
    - **Telegram** (in **Settings → Telegram & Accessibility**): TDLib direct API + Android `AccessibilityService` UI fallback.
    - **OsmAnd:** Official `osmand.api://navigate_search` & `osmand.api://navigate` with `geo:` fallback and voice navigation controls (`stop`, `pause`, `resume`, `mute`, `unmute`).
 

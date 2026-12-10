@@ -104,6 +104,29 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_SPEAK_RESPONSES, true)
         set(value) = prefs.edit().putBoolean(KEY_SPEAK_RESPONSES, value).apply()
 
+    var ttsSpeechRate: Float
+        get() = prefs.getFloat(KEY_TTS_SPEECH_RATE, DEFAULT_TTS_SPEECH_RATE).coerceIn(0.5f, 2.0f)
+        set(value) = prefs.edit().putFloat(KEY_TTS_SPEECH_RATE, value.coerceIn(0.5f, 2.0f)).apply()
+
+    var ttsPitch: Float
+        get() = prefs.getFloat(KEY_TTS_PITCH, DEFAULT_TTS_PITCH).coerceIn(0.5f, 2.0f)
+        set(value) = prefs.edit().putFloat(KEY_TTS_PITCH, value.coerceIn(0.5f, 2.0f)).apply()
+
+    var ttsVoiceName: String
+        get() = prefs.getString(KEY_TTS_VOICE_NAME, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_TTS_VOICE_NAME, value.trim()).apply()
+
+    var conversationModeEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CONVERSATION_MODE_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_CONVERSATION_MODE_ENABLED, value).apply()
+
+    var conversationFollowUpTimeoutSec: Int
+        get() = prefs.getInt(KEY_CONVERSATION_TIMEOUT_SEC, DEFAULT_CONVERSATION_TIMEOUT_SEC)
+            .coerceIn(0, 60)
+        set(value) = prefs.edit()
+            .putInt(KEY_CONVERSATION_TIMEOUT_SEC, value.coerceIn(0, 60))
+            .apply()
+
     var onboardingCompleted: Boolean
         get() = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
         set(value) = prefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, value).apply()
@@ -187,6 +210,11 @@ class AppPreferences(context: Context) {
         const val DEFAULT_OPENROUTER_MODEL = "google/gemini-3.5-flash-lite"
         const val DEFAULT_GITHUB_REPO = "1ZachM/assistants-assistant"
         const val DEFAULT_WAKE_PHRASES = "okay friday, hey friday"
+        const val DEFAULT_TTS_SPEECH_RATE = 1.0f
+        const val DEFAULT_TTS_PITCH = 1.0f
+        const val DEFAULT_CONVERSATION_TIMEOUT_SEC = 8
+
+        val CONVERSATION_TIMEOUT_PRESETS = listOf(0, 5, 8, 12, 15, 20, 30)
 
         val GEMINI_MODELS = listOf(
             "gemini-3.5-flash-lite",
@@ -228,6 +256,11 @@ class AppPreferences(context: Context) {
         private const val KEY_OSMAND_PROFILE = "osmand_profile"
         private const val KEY_AUTO_LISTEN_CONFIRM = "auto_listen_confirm"
         private const val KEY_SPEAK_RESPONSES = "speak_responses"
+        private const val KEY_TTS_SPEECH_RATE = "tts_speech_rate"
+        private const val KEY_TTS_PITCH = "tts_pitch"
+        private const val KEY_TTS_VOICE_NAME = "tts_voice_name"
+        private const val KEY_CONVERSATION_MODE_ENABLED = "conversation_mode_enabled"
+        private const val KEY_CONVERSATION_TIMEOUT_SEC = "conversation_timeout_sec"
         private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
         private const val KEY_GITHUB_REPO = "github_repo"
         private const val KEY_BUTTON_TRIGGER_TYPE = "button_trigger_type"

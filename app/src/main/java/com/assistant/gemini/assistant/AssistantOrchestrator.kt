@@ -5,10 +5,14 @@ import com.assistant.gemini.ai.AiRouterClient
 import com.assistant.gemini.ai.AiToolCall
 import com.assistant.gemini.ai.AiTurn
 import com.assistant.gemini.data.AppPreferences
+import com.assistant.gemini.diagnostics.AppLogger
 import com.assistant.gemini.gemini.AssistantTools
 import com.assistant.gemini.porter.PorterController
 import com.assistant.gemini.tasker.TaskerController
+import com.assistant.gemini.voice.ConversationFlowPolicy
 import com.assistant.gemini.voice.TtsManager
+import com.assistant.gemini.voice.TurnFollowUpMode
+import com.assistant.gemini.voice.TurnOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,11 +60,12 @@ class AssistantOrchestrator(
 
     /**
      * Processes a user voice transcript (or typed command).
-     * Returns true if the caller should immediately reopen the microphone (e.g., awaiting Yes/No confirmation).
+     * Returns [TurnOutcome] telling the caller whether to immediately reopen the mic for
+     * Yes/No confirmation, reopen for conversational follow-up, or return to idle/wake-word mode.
      */
-    suspend fun handleUserInput(transcript: String): Boolean {
+    suspend fun handleUserInput(transcript: String): TurnOutcome {
         val cleaned = transcript.trim()
-        if (cleaned.isEmpty()) return false
+        if (cleaned.isEmpty()) return TurnOutcome(TurnFollowUpMode.NONE)
 
         appendEntry(ChatEntry(role = ChatRole.USER, text = cleaned))
 
@@ -70,7 +75,13 @@ class AssistantOrchestrator(
             return when (ConfirmationPolicy.parseConfirmationResponse(cleaned)) {
                 ConfirmationDecision.APPROVE -> {
                     executePendingActionInternal(pending)
-                    false
+                    ConversationFlowPolicy.shouldReopenForFollowUp(
+                        conversationModeEnabled = preferences.conversationModeEnabled,
+                        timeoutSec = preferences.conversationFollowUpTimeoutSec,
+                        userTranscript = cleaned,
+                        executedToolNames = listOf(pending.toolCall.name),
+                        hadError = false
+                    )
                 }
 
                 ConfirmationDecision.CANCEL -> {
@@ -78,7 +89,7 @@ class AssistantOrchestrator(
                     val msg = "Okay, cancelled."
                     appendEntry(ChatEntry(role = ChatRole.ASSISTANT, text = msg))
                     speakIfEnabled(msg)
-                    false
+                    TurnOutcome(TurnFollowUpMode.NONE)
                 }
 
                 ConfirmationDecision.OTHER -> {
@@ -130,8 +141,9 @@ class AssistantOrchestrator(
         porterAvailable = preferences.porterEnabled && porterController.uiState.value.isReady
     )
 
-    private suspend fun processWithAi(userText: String): Boolean {
+    private suspend fun processWithAi(userText: String): TurnOutcome {
         _isBusy.value = true
+        val executedTools = mutableListOf<String>()
         try {
             conversationHistory.add(AiTurn.User(userText))
             trimHistoryIfNeeded()
@@ -141,7 +153,18 @@ class AssistantOrchestrator(
                 history = conversationHistory.toList()
             )
 
-            return handleAiReply(reply, originalUtterance = userText, remainingHops = MAX_TOOL_HOPS)
+            return handleAiReply(
+                reply = reply,
+                originalUtterance = userText,
+                remainingHops = MAX_TOOL_HOPS,
+                executedTools = executedTools
+            )
+        } catch (e: Exception) {
+            val msg = "Unexpected assistant error: ${e.message ?: e.javaClass.simpleName}"
+            AppLogger.error("Orchestrator", msg, e)
+            appendEntry(ChatEntry(role = ChatRole.ERROR, text = msg))
+            speakIfEnabled(msg)
+            return TurnOutcome(TurnFollowUpMode.NONE)
         } finally {
             _isBusy.value = false
         }
@@ -150,20 +173,28 @@ class AssistantOrchestrator(
     private suspend fun handleAiReply(
         reply: AiReply,
         originalUtterance: String,
-        remainingHops: Int
-    ): Boolean {
+        remainingHops: Int,
+        executedTools: MutableList<String>
+    ): TurnOutcome {
         return when (reply) {
             is AiReply.Error -> {
+                AppLogger.error("AI", reply.message)
                 appendEntry(ChatEntry(role = ChatRole.ERROR, text = reply.message))
                 speakIfEnabled(reply.message)
-                false
+                TurnOutcome(TurnFollowUpMode.NONE)
             }
 
             is AiReply.Text -> {
                 conversationHistory.add(AiTurn.AssistantText(reply.text, reply.thoughtSignature))
                 appendEntry(ChatEntry(role = ChatRole.ASSISTANT, text = reply.text))
                 speakIfEnabled(reply.text)
-                false
+                ConversationFlowPolicy.shouldReopenForFollowUp(
+                    conversationModeEnabled = preferences.conversationModeEnabled,
+                    timeoutSec = preferences.conversationFollowUpTimeoutSec,
+                    userTranscript = originalUtterance,
+                    executedToolNames = executedTools,
+                    hadError = false
+                )
             }
 
             is AiReply.ToolCalls -> {
@@ -171,7 +202,8 @@ class AssistantOrchestrator(
                 handleToolCalls(
                     calls = reply.calls,
                     originalUtterance = originalUtterance,
-                    remainingHops = remainingHops
+                    remainingHops = remainingHops,
+                    executedTools = executedTools
                 )
             }
         }
@@ -180,9 +212,11 @@ class AssistantOrchestrator(
     private suspend fun handleToolCalls(
         calls: List<AiToolCall>,
         originalUtterance: String,
-        remainingHops: Int
-    ): Boolean {
+        remainingHops: Int,
+        executedTools: MutableList<String>
+    ): TurnOutcome {
         var needsFollowUp = false
+        var hadToolError = false
         var lastSpokenSummary: String? = null
 
         for (call in calls) {
@@ -202,9 +236,20 @@ class AssistantOrchestrator(
                     )
                 )
                 speakIfEnabled(pending.confirmationPrompt)
-                return preferences.autoListenForConfirmation
+                return if (preferences.autoListenForConfirmation) {
+                    TurnOutcome(TurnFollowUpMode.AWAIT_CONFIRMATION)
+                } else {
+                    TurnOutcome(TurnFollowUpMode.NONE)
+                }
             } else {
+                executedTools += call.name
                 val result = toolExecutor.execute(call)
+                if (!result.success) {
+                    hadToolError = true
+                    AppLogger.warn("Tool:${call.name}", result.spokenSummary)
+                } else {
+                    AppLogger.info("Tool:${call.name}", result.spokenSummary)
+                }
                 conversationHistory.add(AiTurn.ToolResult(call.id, call.name, result.payload))
                 appendEntry(
                     ChatEntry(
@@ -229,13 +274,20 @@ class AssistantOrchestrator(
             return handleAiReply(
                 reply = followUp,
                 originalUtterance = originalUtterance,
-                remainingHops = remainingHops - 1
+                remainingHops = remainingHops - 1,
+                executedTools = executedTools
             )
         } else if (!lastSpokenSummary.isNullOrBlank()) {
             speakIfEnabled(lastSpokenSummary)
         }
 
-        return false
+        return ConversationFlowPolicy.shouldReopenForFollowUp(
+            conversationModeEnabled = preferences.conversationModeEnabled,
+            timeoutSec = preferences.conversationFollowUpTimeoutSec,
+            userTranscript = originalUtterance,
+            executedToolNames = executedTools,
+            hadError = hadToolError
+        )
     }
 
     private suspend fun executePendingActionInternal(pending: PendingAction) {
@@ -243,6 +295,11 @@ class AssistantOrchestrator(
         _isBusy.value = true
         try {
             val result = toolExecutor.execute(pending.toolCall)
+            if (!result.success) {
+                AppLogger.warn("Tool:${pending.toolCall.name}", result.spokenSummary)
+            } else {
+                AppLogger.info("Tool:${pending.toolCall.name}", result.spokenSummary)
+            }
             conversationHistory.add(
                 AiTurn.ToolResult(pending.toolCall.id, pending.toolCall.name, result.payload)
             )
@@ -258,7 +315,12 @@ class AssistantOrchestrator(
                     systemInstruction = buildSystemPrompt(),
                     history = conversationHistory.toList()
                 )
-                handleAiReply(followUp, originalUtterance = "", remainingHops = 1)
+                handleAiReply(
+                    reply = followUp,
+                    originalUtterance = "",
+                    remainingHops = 1,
+                    executedTools = mutableListOf(pending.toolCall.name)
+                )
             } else {
                 speakIfEnabled(result.spokenSummary)
             }

@@ -2,6 +2,7 @@ package com.assistant.gemini.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,6 +49,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,6 +87,7 @@ import com.assistant.gemini.assistant.PendingAction
 import com.assistant.gemini.data.AppPreferences
 import com.assistant.gemini.data.ButtonTriggerType
 import com.assistant.gemini.data.TelegramDeliveryMode
+import com.assistant.gemini.diagnostics.AppLogger
 import com.assistant.gemini.gemini.AssistantTools
 import com.assistant.gemini.porter.PorterUiState
 import com.assistant.gemini.tasker.TaskerTaskInfo
@@ -91,7 +95,9 @@ import com.assistant.gemini.telegram.TdAuthUiState
 import com.assistant.gemini.trigger.TriggerCoordinator
 import com.assistant.gemini.trigger.WakeWordForegroundService
 import com.assistant.gemini.update.UpdateCheckResult
+import com.assistant.gemini.voice.TurnOutcome
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,6 +108,7 @@ fun AssistantRootScreen(
     onRequestMicPermissionOnly: () -> Unit,
     onRequestMicAndListen: () -> Unit,
     onStopListening: () -> Unit,
+    onHandleTurnOutcome: (TurnOutcome) -> Unit,
     onRequestLocationPermission: () -> Unit,
     onToggleWakeWord: (Boolean) -> Unit
 ) {
@@ -134,6 +141,7 @@ fun AssistantRootScreen(
     val isAccessibilityConnected by AssistantAccessibilityService.isConnected.collectAsState()
     val wakeWordRunning by WakeWordForegroundService.isRunning.collectAsState()
     val porterState by app.porterController.uiState.collectAsState()
+    val errorCount by AppLogger.errorCount.collectAsState()
 
     Scaffold(
         topBar = {
@@ -198,6 +206,8 @@ fun AssistantRootScreen(
                     pendingAction = pendingAction,
                     isBusy = isBusy,
                     isListening = speechState.isListening,
+                    isFollowUpListening = speechState.isFollowUpListening,
+                    followUpRemainingSec = speechState.followUpRemainingSec,
                     partialTranscript = speechState.partialTranscript,
                     speechError = speechState.lastError,
                     isSpeaking = isSpeaking,
@@ -205,7 +215,9 @@ fun AssistantRootScreen(
                     accessibilityReady = isAccessibilityConnected,
                     wakeWordRunning = wakeWordRunning,
                     porterState = porterState,
+                    errorCount = errorCount,
                     onOpenSetupWizard = { showSetupWizard = true },
+                    onOpenSettings = { selectedTab = 2 },
                     onMicClick = {
                         if (speechState.isListening) {
                             onStopListening()
@@ -216,8 +228,8 @@ fun AssistantRootScreen(
                     },
                     onSendTypedCommand = { text ->
                         scope.launch {
-                            val shouldListen = app.orchestrator.handleUserInput(text)
-                            if (shouldListen) onRequestMicAndListen()
+                            val outcome = app.orchestrator.handleUserInput(text)
+                            onHandleTurnOutcome(outcome)
                         }
                     },
                     onConfirmPending = {
@@ -255,6 +267,8 @@ private fun AssistantHomeTab(
     pendingAction: PendingAction?,
     isBusy: Boolean,
     isListening: Boolean,
+    isFollowUpListening: Boolean,
+    followUpRemainingSec: Int,
     partialTranscript: String,
     speechError: String?,
     isSpeaking: Boolean,
@@ -262,7 +276,9 @@ private fun AssistantHomeTab(
     accessibilityReady: Boolean,
     wakeWordRunning: Boolean,
     porterState: PorterUiState,
+    errorCount: Int,
     onOpenSetupWizard: () -> Unit,
+    onOpenSettings: () -> Unit,
     onMicClick: () -> Unit,
     onSendTypedCommand: (String) -> Unit,
     onConfirmPending: () -> Unit,
@@ -270,6 +286,9 @@ private fun AssistantHomeTab(
 ) {
     val listState = rememberLazyListState()
     var typedInput by remember { mutableStateOf("") }
+    var convEnabled by remember { mutableStateOf(app.preferences.conversationModeEnabled) }
+    var convTimeoutSec by remember { mutableIntStateOf(app.preferences.conversationFollowUpTimeoutSec) }
+    var showTimingPicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(entries.size) {
         if (entries.isNotEmpty()) {
@@ -290,6 +309,14 @@ private fun AssistantHomeTab(
                 label = app.preferences.activeAiLabel(),
                 ok = app.preferences.hasActiveAiKey()
             )
+            if (errorCount > 0) {
+                Box(modifier = Modifier.clickable(onClick = onOpenSettings)) {
+                    StatusPill(
+                        label = "Errors: $errorCount",
+                        ok = false
+                    )
+                }
+            }
             StatusPill(
                 label = if (wakeWordRunning) "Wake: On" else "Wake: Off",
                 ok = wakeWordRunning
@@ -452,10 +479,13 @@ private fun AssistantHomeTab(
             }
         }
 
-        // Live speech transcript / error banner
+        // Live speech transcript / follow-up countdown / error banner
         if (isListening || partialTranscript.isNotBlank() || !speechError.isNullOrBlank()) {
             val bannerText = when {
                 isListening && partialTranscript.isNotBlank() -> "Listening: \"$partialTranscript\""
+                isListening && isFollowUpListening && followUpRemainingSec > 0 ->
+                    "Follow-up listening (${followUpRemainingSec}s)... keep talking or tap stop"
+                isListening && isFollowUpListening -> "Follow-up listening... speak now"
                 isListening -> "Listening... speak now"
                 !speechError.isNullOrBlank() -> speechError
                 else -> ""
@@ -466,6 +496,8 @@ private fun AssistantHomeTab(
                     style = MaterialTheme.typography.bodySmall,
                     color = if (!isListening && !speechError.isNullOrBlank()) {
                         MaterialTheme.colorScheme.error
+                    } else if (isFollowUpListening) {
+                        MaterialTheme.colorScheme.secondary
                     } else {
                         MaterialTheme.colorScheme.primary
                     },
@@ -476,49 +508,128 @@ private fun AssistantHomeTab(
             }
         }
 
-        // Bottom Voice + Text Input Control Bar
-        Row(
+        // Bottom Voice + Text Input Control Bar with inline Conversational Timing selector
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
-            OutlinedTextField(
-                value = typedInput,
-                onValueChange = { typedInput = it },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text(if (isSpeaking) "Speaking..." else "Type or tap mic...") },
-                singleLine = true,
-                trailingIcon = {
-                    if (typedInput.isNotBlank()) {
-                        IconButton(
-                            onClick = {
-                                val cmd = typedInput.trim()
-                                typedInput = ""
-                                onSendTypedCommand(cmd)
-                            }
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send command")
-                        }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val timingActive = convEnabled && convTimeoutSec > 0
+                FilterChip(
+                    selected = timingActive,
+                    onClick = { showTimingPicker = !showTimingPicker },
+                    label = {
+                        Text(
+                            text = if (timingActive) {
+                                "Conversation Follow-up: ${convTimeoutSec}s"
+                            } else {
+                                "Conversation Follow-up: Off"
+                            },
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                )
+                if (isSpeaking) {
+                    TextButton(onClick = { app.ttsManager.stop() }) {
+                        Text("Mute TTS", style = MaterialTheme.typography.labelSmall)
                     }
                 }
-            )
-            Spacer(Modifier.width(10.dp))
-            val micBg by animateColorAsState(
-                targetValue = if (isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                label = "micBg"
-            )
-            FloatingActionButton(
-                onClick = onMicClick,
-                containerColor = micBg,
-                shape = CircleShape
+            }
+
+            if (showTimingPicker) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AppPreferences.CONVERSATION_TIMEOUT_PRESETS.forEach { sec ->
+                        val isSelected = if (sec == 0) {
+                            !convEnabled || convTimeoutSec == 0
+                        } else {
+                            convEnabled && convTimeoutSec == sec
+                        }
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                if (sec == 0) {
+                                    convEnabled = false
+                                    app.preferences.conversationModeEnabled = false
+                                } else {
+                                    convEnabled = true
+                                    convTimeoutSec = sec
+                                    app.preferences.conversationModeEnabled = true
+                                    app.preferences.conversationFollowUpTimeoutSec = sec
+                                }
+                                showTimingPicker = false
+                            },
+                            label = { Text(if (sec == 0) "Off" else "${sec}s") }
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    painter = painterResource(if (isListening) R.drawable.ic_stop else R.drawable.ic_mic),
-                    contentDescription = if (isListening) "Stop listening" else "Start voice command",
-                    tint = Color.Black
+                OutlinedTextField(
+                    value = typedInput,
+                    onValueChange = { typedInput = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = {
+                        Text(
+                            when {
+                                isSpeaking -> "Speaking..."
+                                isFollowUpListening -> "Speak follow-up or type..."
+                                else -> "Type or tap mic..."
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (typedInput.isNotBlank()) {
+                            IconButton(
+                                onClick = {
+                                    val cmd = typedInput.trim()
+                                    typedInput = ""
+                                    onSendTypedCommand(cmd)
+                                }
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send command")
+                            }
+                        }
+                    }
                 )
+                Spacer(Modifier.width(10.dp))
+                val micBg by animateColorAsState(
+                    targetValue = when {
+                        isListening && isFollowUpListening -> MaterialTheme.colorScheme.secondary
+                        isListening -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.primary
+                    },
+                    label = "micBg"
+                )
+                FloatingActionButton(
+                    onClick = onMicClick,
+                    containerColor = micBg,
+                    shape = CircleShape
+                ) {
+                    Icon(
+                        painter = painterResource(if (isListening) R.drawable.ic_stop else R.drawable.ic_mic),
+                        contentDescription = if (isListening) "Stop listening" else "Start voice command",
+                        tint = Color.Black
+                    )
+                }
             }
         }
     }
@@ -1391,10 +1502,27 @@ private fun SettingsTab(
             }
         }
 
-        // 8. Voice Preferences
+        // 8. Voice, TTS & Conversation Timing Preferences
+        val availableVoices by app.ttsManager.availableVoices.collectAsState()
+        var ttsRate by remember { mutableFloatStateOf(app.preferences.ttsSpeechRate) }
+        var ttsPitch by remember { mutableFloatStateOf(app.preferences.ttsPitch) }
+        var selectedVoiceName by remember { mutableStateOf(app.preferences.ttsVoiceName) }
+        var showAllVoiceLanguages by remember { mutableStateOf(false) }
+        var convModeEnabled by remember { mutableStateOf(app.preferences.conversationModeEnabled) }
+        var convTimeoutSec by remember { mutableIntStateOf(app.preferences.conversationFollowUpTimeoutSec) }
+
+        val displayedVoices = remember(availableVoices, showAllVoiceLanguages) {
+            val filtered = if (showAllVoiceLanguages) {
+                availableVoices
+            } else {
+                availableVoices.filter { it.isCurrentLanguage }.ifEmpty { availableVoices }
+            }
+            filtered.take(30)
+        }
+
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Voice & Confirmation", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("Voice, TTS & Conversation Timing", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1404,7 +1532,7 @@ private fun SettingsTab(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Speak Responses (TTS)")
                         Text(
-                            "Read confirmations and tool outcomes aloud.",
+                            "Read replies, confirmations, and tool outcomes aloud.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1416,6 +1544,171 @@ private fun SettingsTab(
                             app.preferences.speakResponses = it
                         }
                     )
+                }
+
+                // TTS Speed (Speech Rate)
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("TTS Speed", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = String.format(Locale.US, "%.2fx", ttsRate),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = ttsRate,
+                        onValueChange = {
+                            ttsRate = it
+                            app.preferences.ttsSpeechRate = it
+                            app.ttsManager.applySettings(speechRate = it, pitch = ttsPitch, voiceName = selectedVoiceName)
+                        },
+                        valueRange = 0.5f..2.0f,
+                        steps = 14
+                    )
+                }
+
+                // TTS Pitch
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("TTS Pitch", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = String.format(Locale.US, "%.2fx", ttsPitch),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = ttsPitch,
+                        onValueChange = {
+                            ttsPitch = it
+                            app.preferences.ttsPitch = it
+                            app.ttsManager.applySettings(speechRate = ttsRate, pitch = it, voiceName = selectedVoiceName)
+                        },
+                        valueRange = 0.5f..2.0f,
+                        steps = 14
+                    )
+                }
+
+                // TTS Voice Picker
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "TTS Voice (${availableVoices.size} installed)",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    TextButton(onClick = { showAllVoiceLanguages = !showAllVoiceLanguages }) {
+                        Text(if (showAllVoiceLanguages) "My Language" else "All Languages")
+                    }
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedVoiceName.isBlank(),
+                        onClick = {
+                            selectedVoiceName = ""
+                            app.preferences.ttsVoiceName = ""
+                            app.ttsManager.applySettings(speechRate = ttsRate, pitch = ttsPitch, voiceName = "")
+                        },
+                        label = { Text("System Default") }
+                    )
+                    displayedVoices.forEach { voice ->
+                        FilterChip(
+                            selected = selectedVoiceName == voice.name,
+                            onClick = {
+                                selectedVoiceName = voice.name
+                                app.preferences.ttsVoiceName = voice.name
+                                app.ttsManager.applySettings(
+                                    speechRate = ttsRate,
+                                    pitch = ttsPitch,
+                                    voiceName = voice.name
+                                )
+                            },
+                            label = { Text(voice.label) }
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                app.ttsManager.speakAndAwait("Hello! Assistant's Assistant voice speed and pitch check is working.")
+                                feedback = "TTS test finished."
+                            }
+                        }
+                    ) {
+                        Text("Test Voice")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            ttsRate = AppPreferences.DEFAULT_TTS_SPEECH_RATE
+                            ttsPitch = AppPreferences.DEFAULT_TTS_PITCH
+                            selectedVoiceName = ""
+                            app.preferences.ttsSpeechRate = ttsRate
+                            app.preferences.ttsPitch = ttsPitch
+                            app.preferences.ttsVoiceName = ""
+                            app.ttsManager.applySettings(ttsRate, ttsPitch, "")
+                            feedback = "TTS voice reset to system defaults."
+                        }
+                    ) {
+                        Text("Reset Voice")
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.background)
+
+                // Conversational Follow-Up Timing
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Conversational Follow-Up Mode")
+                        Text(
+                            "Automatically reopen the mic after replies so you can keep talking without re-triggering. Say \"thanks\" or \"that's all\" to end.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = convModeEnabled,
+                        onCheckedChange = {
+                            convModeEnabled = it
+                            app.preferences.conversationModeEnabled = it
+                        }
+                    )
+                }
+
+                if (convModeEnabled) {
+                    Text("Follow-Up Listening Window", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AppPreferences.CONVERSATION_TIMEOUT_PRESETS.filter { it > 0 }.forEach { sec ->
+                            FilterChip(
+                                selected = convTimeoutSec == sec,
+                                onClick = {
+                                    convTimeoutSec = sec
+                                    app.preferences.conversationFollowUpTimeoutSec = sec
+                                },
+                                label = { Text("${sec}s") }
+                            )
+                        }
+                    }
                 }
 
                 Row(
@@ -1439,19 +1732,17 @@ private fun SettingsTab(
                         }
                     )
                 }
-
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            app.ttsManager.speakAndAwait("Assistant's Assistant voice check is working.")
-                            feedback = "TTS test finished."
-                        }
-                    }
-                ) {
-                    Text("Test Text-to-Speech")
-                }
             }
         }
+
+        // 9. Built-In Error Log & Bug Report System
+        DiagnosticsAndBugReportCard(
+            app = app,
+            tdAuthState = tdAuthState,
+            isAccessibilityConnected = isAccessibilityConnected,
+            wakeWordRunning = wakeWordRunning,
+            porterState = porterState
+        )
 
         // 9. App Updates via GitHub Releases
         var githubRepo by remember { mutableStateOf(app.preferences.githubRepo) }

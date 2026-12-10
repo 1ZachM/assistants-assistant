@@ -58,8 +58,9 @@ class AssistantApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.assistant.gemini.diagnostics.AppLogger.init(this)
         preferences = AppPreferences(this)
-        ttsManager = TtsManager(this)
+        ttsManager = TtsManager(this, preferences)
         speechManager = SpeechRecognizerManager(this)
         tdLibManager = TdLibTelegramManager(this)
         telegramAutomator = TelegramAccessibilityAutomator(this)

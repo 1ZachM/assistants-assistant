@@ -281,6 +281,7 @@ class PorterController(private val context: Context) {
                 summary = summary
             )
         } catch (e: PorterSecurityException) {
+            com.assistant.gemini.diagnostics.AppLogger.error("Porter", "Permission refused by Porter.", e)
             refreshAvailabilitySuspend()
             PorterExecResult(
                 success = false,
@@ -290,6 +291,7 @@ class PorterController(private val context: Context) {
                 summary = "Porter refused permission. Re-approve Assistant's Assistant in Porter."
             )
         } catch (e: PorterShellException) {
+            com.assistant.gemini.diagnostics.AppLogger.error("Porter", "Porter shell exception: ${e.message}", e)
             PorterExecResult(
                 success = false,
                 exitCode = -1,
@@ -298,6 +300,7 @@ class PorterController(private val context: Context) {
                 summary = "Porter shell error: ${e.message ?: e.javaClass.simpleName}"
             )
         } catch (e: PorterException) {
+            com.assistant.gemini.diagnostics.AppLogger.error("Porter", "Porter connection exception: ${e.message}", e)
             refreshAvailabilitySuspend()
             PorterExecResult(
                 success = false,
@@ -307,6 +310,7 @@ class PorterController(private val context: Context) {
                 summary = "Porter connection error: ${e.message ?: e.javaClass.simpleName}"
             )
         } catch (e: Exception) {
+            com.assistant.gemini.diagnostics.AppLogger.error("Porter", "Unexpected Porter command failure.", e)
             PorterExecResult(
                 success = false,
                 exitCode = -1,

@@ -8,6 +8,8 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import com.assistant.gemini.diagnostics.AppLogger
+import com.assistant.gemini.trigger.WakeWordForegroundService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,6 +17,8 @@ import java.util.Locale
 
 data class SpeechUiState(
     val isListening: Boolean = false,
+    val isFollowUpListening: Boolean = false,
+    val followUpRemainingSec: Int = 0,
     val partialTranscript: String = "",
     val rmsDb: Float = 0f,
     val lastError: String? = null
@@ -29,69 +33,156 @@ class SpeechRecognizerManager(private val context: Context) {
 
     private var onFinalResult: ((String) -> Unit)? = null
     private var onErrorCallback: ((String) -> Unit)? = null
+    private var onSilentTimeoutCallback: (() -> Unit)? = null
+
+    private var currentIsFollowUp = false
+    private var currentFollowUpTimeoutSec = 0
+    private var speechDetectedInSession = false
+    private var busyRetryCount = 0
+
+    private val followUpTickRunnable = object : Runnable {
+        override fun run() {
+            val st = _state.value
+            if (!st.isListening || !st.isFollowUpListening || speechDetectedInSession) return
+            val next = st.followUpRemainingSec - 1
+            if (next <= 0) {
+                AppLogger.info("Speech", "Conversational follow-up window ended silently.")
+                finishFollowUpSilently()
+            } else {
+                _state.value = st.copy(followUpRemainingSec = next)
+                mainHandler.postDelayed(this, 1000L)
+            }
+        }
+    }
 
     fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(context)
 
     fun startListening(
         onResult: (String) -> Unit,
-        onError: (String) -> Unit = {}
+        onError: (String) -> Unit = {},
+        onSilentTimeout: () -> Unit = {},
+        isFollowUp: Boolean = false,
+        followUpTimeoutSec: Int = 0
     ) {
-        mainHandler.post {
-            if (!isAvailable()) {
-                val msg = "Android Speech Recognition is unavailable on this device."
-                _state.value = SpeechUiState(isListening = false, lastError = msg)
-                onError(msg)
-                return@post
+        // Always release the passive wake-word SpeechRecognizer BEFORE starting active capture
+        WakeWordForegroundService.pauseAndReleaseRecognizer {
+            mainHandler.post {
+                if (!isAvailable()) {
+                    val msg = "Android Speech Recognition is unavailable on this device."
+                    _state.value = SpeechUiState(isListening = false, lastError = msg)
+                    AppLogger.error("Speech", msg)
+                    onError(msg)
+                    return@post
+                }
+
+                onFinalResult = onResult
+                onErrorCallback = onError
+                onSilentTimeoutCallback = onSilentTimeout
+                currentIsFollowUp = isFollowUp
+                currentFollowUpTimeoutSec = if (isFollowUp) followUpTimeoutSec.coerceIn(3, 60) else 0
+                speechDetectedInSession = false
+                busyRetryCount = 0
+
+                startRecognizerInternal()
             }
-
-            onFinalResult = onResult
-            onErrorCallback = onError
-
-            ensureRecognizer()
-
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(
-                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                )
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
-            }
-
-            _state.value = SpeechUiState(isListening = true, partialTranscript = "", lastError = null)
-            recognizer?.startListening(intent)
         }
     }
 
     fun stopListening() {
         mainHandler.post {
-            recognizer?.stopListening()
-            _state.value = _state.value.copy(isListening = false, rmsDb = 0f)
+            clearTimers()
+            runCatching { recognizer?.stopListening() }
+            _state.value = _state.value.copy(
+                isListening = false,
+                isFollowUpListening = false,
+                followUpRemainingSec = 0,
+                rmsDb = 0f
+            )
         }
     }
 
     fun cancel() {
         mainHandler.post {
-            recognizer?.cancel()
-            _state.value = _state.value.copy(isListening = false, partialTranscript = "", rmsDb = 0f)
+            clearTimers()
+            runCatching { recognizer?.cancel() }
+            _state.value = SpeechUiState()
         }
     }
 
     fun destroy() {
         mainHandler.post {
-            recognizer?.destroy()
+            clearTimers()
+            runCatching { recognizer?.destroy() }
             recognizer = null
             _state.value = SpeechUiState()
         }
     }
 
-    private fun ensureRecognizer() {
-        if (recognizer != null) {
+    private fun startRecognizerInternal() {
+        clearTimers()
+        recreateRecognizer()
+
+        val completeSilenceMs = if (currentIsFollowUp) {
+            (currentFollowUpTimeoutSec * 1000L).coerceIn(3000L, 15000L)
+        } else {
+            1800L
+        }
+        val possibleSilenceMs = if (currentIsFollowUp) {
+            (completeSilenceMs - 500L).coerceAtLeast(1800L)
+        } else {
+            1400L
+        }
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, completeSilenceMs)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, possibleSilenceMs)
+        }
+
+        _state.value = SpeechUiState(
+            isListening = true,
+            isFollowUpListening = currentIsFollowUp,
+            followUpRemainingSec = currentFollowUpTimeoutSec,
+            partialTranscript = "",
+            lastError = null
+        )
+
+        if (currentIsFollowUp && currentFollowUpTimeoutSec > 0) {
+            mainHandler.postDelayed(followUpTickRunnable, 1000L)
+        }
+
+        runCatching {
+            recognizer?.startListening(intent)
+        }.onFailure { err ->
+            clearTimers()
+            val msg = "Failed to start speech recognizer: ${err.message ?: err.javaClass.simpleName}"
+            AppLogger.error("Speech", msg, err)
+            _state.value = SpeechUiState(isListening = false, lastError = msg)
+            onErrorCallback?.invoke(msg)
+        }
+    }
+
+    private fun finishFollowUpSilently() {
+        clearTimers()
+        runCatching { recognizer?.cancel() }
+        _state.value = SpeechUiState(isListening = false)
+        onSilentTimeoutCallback?.invoke()
+    }
+
+    private fun clearTimers() {
+        mainHandler.removeCallbacks(followUpTickRunnable)
+    }
+
+    private fun recreateRecognizer() {
+        runCatching {
             recognizer?.cancel()
-            return
+            recognizer?.destroy()
         }
         recognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext).apply {
             setRecognitionListener(object : RecognitionListener {
@@ -99,7 +190,10 @@ class SpeechRecognizerManager(private val context: Context) {
                     _state.value = _state.value.copy(isListening = true, lastError = null)
                 }
 
-                override fun onBeginningOfSpeech() = Unit
+                override fun onBeginningOfSpeech() {
+                    speechDetectedInSession = true
+                    clearTimers()
+                }
 
                 override fun onRmsChanged(rmsdB: Float) {
                     _state.value = _state.value.copy(rmsDb = rmsdB.coerceIn(0f, 12f))
@@ -108,21 +202,51 @@ class SpeechRecognizerManager(private val context: Context) {
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
 
                 override fun onEndOfSpeech() {
+                    clearTimers()
                     _state.value = _state.value.copy(isListening = false, rmsDb = 0f)
                 }
 
                 override fun onError(error: Int) {
+                    clearTimers()
+
+                    // Auto-recover if Android's RecognitionService was still finishing release
+                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && busyRetryCount < MAX_BUSY_RETRIES) {
+                        busyRetryCount++
+                        AppLogger.warn(
+                            "Speech",
+                            "SpeechRecognizer busy (attempt $busyRetryCount/$MAX_BUSY_RETRIES); retrying after release."
+                        )
+                        WakeWordForegroundService.pauseAndReleaseRecognizer {
+                            mainHandler.postDelayed({ startRecognizerInternal() }, 280L)
+                        }
+                        return
+                    }
+
+                    // In conversational follow-up mode, silence / no match simply closes the window cleanly
+                    if (currentIsFollowUp &&
+                        (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                    ) {
+                        AppLogger.info("Speech", "Follow-up window closed (no further speech).")
+                        _state.value = SpeechUiState(isListening = false)
+                        onSilentTimeoutCallback?.invoke()
+                        return
+                    }
+
                     val message = mapSpeechError(error)
+                    AppLogger.error("Speech", "$message (code $error)")
                     _state.value = SpeechUiState(isListening = false, lastError = message)
                     onErrorCallback?.invoke(message)
                 }
 
                 override fun onResults(results: Bundle?) {
+                    clearTimers()
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val transcript = matches?.firstOrNull()?.trim().orEmpty()
                     _state.value = SpeechUiState(isListening = false, partialTranscript = transcript)
                     if (transcript.isNotEmpty()) {
                         onFinalResult?.invoke(transcript)
+                    } else if (currentIsFollowUp) {
+                        onSilentTimeoutCallback?.invoke()
                     } else {
                         onErrorCallback?.invoke("Didn't catch anything. Try speaking again.")
                     }
@@ -134,6 +258,8 @@ class SpeechRecognizerManager(private val context: Context) {
                         ?.firstOrNull()
                         .orEmpty()
                     if (partial.isNotBlank()) {
+                        speechDetectedInSession = true
+                        clearTimers()
                         _state.value = _state.value.copy(partialTranscript = partial)
                     }
                 }
@@ -144,6 +270,8 @@ class SpeechRecognizerManager(private val context: Context) {
     }
 
     companion object {
+        private const val MAX_BUSY_RETRIES = 2
+
         fun mapSpeechError(code: Int): String = when (code) {
             SpeechRecognizer.ERROR_AUDIO -> "Microphone audio recording error."
             SpeechRecognizer.ERROR_CLIENT -> "Speech client error."

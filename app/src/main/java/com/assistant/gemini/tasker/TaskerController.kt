@@ -97,12 +97,14 @@ class TaskerController(private val context: Context) {
                 }
             )
         } catch (se: SecurityException) {
+            com.assistant.gemini.diagnostics.AppLogger.error("Tasker", "Tasker denied ContentProvider access.", se)
             TaskerListResult(
                 success = false,
                 tasks = emptyList(),
                 message = "Tasker denied access. Enable 'Allow External Access' in Tasker → Preferences → Misc and ensure Assistant's Assistant has Tasker permission."
             )
         } catch (e: Exception) {
+            com.assistant.gemini.diagnostics.AppLogger.error("Tasker", "Failed to query Tasker tasks.", e)
             TaskerListResult(
                 success = false,
                 tasks = emptyList(),

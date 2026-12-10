@@ -19,6 +19,8 @@ import com.assistant.gemini.trigger.TriggerCoordinator
 import com.assistant.gemini.trigger.WakeWordForegroundService
 import com.assistant.gemini.ui.AssistantRootScreen
 import com.assistant.gemini.ui.AssistantTheme
+import com.assistant.gemini.voice.TurnFollowUpMode
+import com.assistant.gemini.voice.TurnOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -46,7 +48,7 @@ class MainActivity : ComponentActivity() {
 
         if (granted && listenAfterMicGrant) {
             listenAfterMicGrant = false
-            startVoiceCapture()
+            startVoiceCapture(isFollowUp = false, followUpTimeoutSec = 0)
         } else {
             listenAfterMicGrant = false
         }
@@ -84,8 +86,11 @@ class MainActivity : ComponentActivity() {
                     },
                     onRequestMicAndListen = { ensureAudioPermissionAndListen() },
                     onStopListening = {
-                        app.speechManager.stopListening()
-                        WakeWordForegroundService.setPausedForActiveSession(false)
+                        app.speechManager.cancel()
+                        WakeWordForegroundService.resumeAfterActiveSession()
+                    },
+                    onHandleTurnOutcome = { outcome ->
+                        handleTurnOutcome(outcome)
                     },
                     onRequestLocationPermission = {
                         locationPermissionLauncher.launch(
@@ -154,12 +159,29 @@ class MainActivity : ComponentActivity() {
                 if (cmd.isNotEmpty()) {
                     app.ttsManager.stop()
                     lifecycleScope.launch {
-                        val shouldReopenMic = app.orchestrator.handleUserInput(cmd)
-                        if (shouldReopenMic) {
-                            ensureAudioPermissionAndListen()
-                        }
+                        val outcome = app.orchestrator.handleUserInput(cmd)
+                        handleTurnOutcome(outcome)
                     }
                 }
+            }
+        }
+    }
+
+    private fun handleTurnOutcome(outcome: TurnOutcome) {
+        when (outcome.followUpMode) {
+            TurnFollowUpMode.AWAIT_CONFIRMATION -> {
+                ensureAudioPermissionAndListen(isFollowUp = false, followUpTimeoutSec = 0)
+            }
+
+            TurnFollowUpMode.CONVERSATION_FOLLOW_UP -> {
+                ensureAudioPermissionAndListen(
+                    isFollowUp = true,
+                    followUpTimeoutSec = outcome.timeoutSec
+                )
+            }
+
+            TurnFollowUpMode.NONE -> {
+                WakeWordForegroundService.resumeAfterActiveSession()
             }
         }
     }
@@ -210,36 +232,42 @@ class MainActivity : ComponentActivity() {
         hasLocationPermission.value = fine || coarse
     }
 
-    private fun ensureAudioPermissionAndListen() {
+    private fun ensureAudioPermissionAndListen(
+        isFollowUp: Boolean = false,
+        followUpTimeoutSec: Int = 0
+    ) {
         refreshPermissionStates()
         if (hasMicPermission.value) {
-            startVoiceCapture()
+            startVoiceCapture(isFollowUp = isFollowUp, followUpTimeoutSec = followUpTimeoutSec)
         } else {
             listenAfterMicGrant = true
             recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
-    private fun startVoiceCapture() {
-        WakeWordForegroundService.setPausedForActiveSession(true)
+    private fun startVoiceCapture(
+        isFollowUp: Boolean,
+        followUpTimeoutSec: Int
+    ) {
         app.speechManager.startListening(
             onResult = { transcript ->
                 lifecycleScope.launch {
                     try {
-                        val shouldReopenMic = app.orchestrator.handleUserInput(transcript)
-                        if (shouldReopenMic) {
-                            ensureAudioPermissionAndListen()
-                        } else {
-                            WakeWordForegroundService.setPausedForActiveSession(false)
-                        }
+                        val outcome = app.orchestrator.handleUserInput(transcript)
+                        handleTurnOutcome(outcome)
                     } catch (e: Exception) {
-                        WakeWordForegroundService.setPausedForActiveSession(false)
+                        WakeWordForegroundService.resumeAfterActiveSession()
                     }
                 }
             },
             onError = {
-                WakeWordForegroundService.setPausedForActiveSession(false)
-            }
+                WakeWordForegroundService.resumeAfterActiveSession()
+            },
+            onSilentTimeout = {
+                WakeWordForegroundService.resumeAfterActiveSession()
+            },
+            isFollowUp = isFollowUp,
+            followUpTimeoutSec = followUpTimeoutSec
         )
     }
 }
