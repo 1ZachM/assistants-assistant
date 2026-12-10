@@ -1,56 +1,44 @@
 # Assistant's Assistant (Android)
 
-An Android Kotlin + Jetpack Compose voice assistant powered by **Android Speech-to-Text → Gemini or OpenRouter Function Calling → Android Text-to-Speech**, with dual Telegram support (**TDLib** + **AccessibilityService**), **OsmAnd** turn-by-turn navigation, an **in-app First-Run Prerequisite Setup Wizard**, and **in-app GitHub Release update checking**.
+An Android Kotlin + Jetpack Compose voice assistant powered by **Android Speech-to-Text → Gemini (3.5+/4) or OpenRouter Function Calling → Android Text-to-Speech**, with **hardware button & customizable voice wake triggers**, an **Apps & Controls tab** for per-app interaction settings, **Tasker** automation tools, **Porter / Shizuku** ADB privileged control, dual **Telegram** support (**TDLib** + **AccessibilityService**), **OsmAnd** turn-by-turn navigation, an **in-app Setup Wizard**, and **in-app GitHub Release update checking**.
 
 ## Features
 
-1. **First-Run Prerequisite Setup Wizard (Built Into the App)**
-   - Automatically launches on first run (and can be re-opened anytime via **Guide** or **Settings → Open Guided Setup Wizard**).
-   - Walks through all 5 prerequisites with live status checks and direct Android settings shortcuts:
-     1. Microphone permission (+ optional GPS bias for OsmAnd)
-     2. AI Provider & API Key (**Gemini** or **OpenRouter**)
-     3. Telegram (**TDLib** login + **Android 13+ Restricted Settings / Accessibility** one-tap buttons)
-     4. OsmAnd detection, routing profile, and launch test
-     5. Live readiness checklist & voice command examples
+1. **Hardware Button & Customizable Voice Wake Triggers**
+   - **Hardware button trigger** (works system-wide via AccessibilityService, plus in-app fallback): Double-tap Volume Up, Double-tap Volume Down, Long-press Volume Up, Long-press Volume Down, or Volume Up + Down chord.
+   - **Hands-free voice wake phrase** (foreground microphone listener): Customize any wake name or comma-separated phrases (e.g. `"okay friday, hey friday"`, `"hey jarvis"`, `"computer"`). Say the phrase alone to open the mic, or chain an inline command directly (e.g. `"okay Friday navigate to home"`).
+   - **External / Tasker Broadcast Triggers:** Trigger voice listening (`com.assistant.gemini.ACTION_TRIGGER_VOICE`) or run a text command (`com.assistant.gemini.ACTION_RUN_COMMAND` with extra `command`).
 
-2. **Flexible AI Backend (Gemini OR OpenRouter)**
-   - **Gemini (Google AI Studio):** Direct REST calls (`gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-2.0-flash`).
-   - **OpenRouter:** Unified API token (`sk-or-...`) using OpenRouter's OpenAI-compatible tool-calling endpoint (`google/gemini-2.5-flash`, `anthropic/claude-sonnet-4`, `openai/gpt-4o-mini`, `meta-llama/llama-3.3-70b-instruct`, or any custom OpenRouter model slug).
+2. **Apps Tab (Checkbox Selection & Direct Per-App Settings)**
+   - Bottom tabs: **Assistant**, **Apps**, **Settings** (Telegram configuration lives in **Settings → Telegram & Accessibility**).
+   - Select any installed Android app with checkboxes and expand it to configure its **Interaction Mode** (`Auto`, `Direct Integration`, `Accessibility UI`, `Porter (ADB/Shell)`, `Launch Only`), **Voice Aliases**, **Custom AI Instructions**, confirmation toggle, and quick actions (`Open App`, `App Info`, `Force Stop (Porter)`).
 
-3. **Confirmation Policy**
-   - Telegram messages **always ask for confirmation by default** (spoken *"Yes"* / *"No"* with auto-reopened mic, or **Confirm & Send / Cancel** buttons).
-   - Saying **"send immediately"**, **"without asking"**, or **"skip confirmation"** bypasses confirmation and sends right away.
+3. **Flexible AI Backend (Gemini 3.5+/4 OR OpenRouter)**
+   - **Gemini (Google AI Studio):** Updated presets (`gemini-3.5-flash-lite`, `gemini-3.5-flash`, `gemini-3.6-flash`, `gemini-4-hydrogen`, `gemini-2.5-flash-lite`) plus a **Custom Gemini Model ID** field, with native `thoughtSignature` preservation for Gemini 3.5+/4 multi-turn tool calling.
+   - **OpenRouter:** Unified API token (`sk-or-...`) using OpenRouter's OpenAI-compatible tool-calling endpoint (`google/gemini-3.5-flash-lite`, `google/gemini-3.6-flash`, `anthropic/claude-sonnet-4`, `openai/gpt-4o-mini`, `meta-llama/llama-3.3-70b-instruct`, or any custom slug).
 
-4. **Dual Telegram Engines**
-   - **Option A — TDLib (`io.github.tdlib-android`):** Direct Telegram Client API (instant delivery, works even when locked).
-   - **Option B — Android `AccessibilityService`:** Automates the installed Telegram app on screen + general cross-app UI actions (`read_screen`, `click`, `type`, `scroll`, `back`, `home`).
-   - **Auto Mode (Default):** Uses TDLib when signed in, with automatic fallback to Accessibility.
+4. **Tasker Integration**
+   - AI tools `list_tasker_tasks` and `run_tasker_task` (with `%par1`, `%par2`, and custom local variables).
+   - Enable **Allow External Access** in **Tasker → Preferences → Misc** to let the AI discover and trigger your tasks.
+   - Also supports triggering Assistant's Assistant *from* Tasker via broadcast intents.
 
-5. **OsmAnd Navigation**
-   - Uses OsmAnd's official `osmand.api://navigate_search` (works offline with OsmAnd maps) and `osmand.api://navigate` (explicit coordinates), with `geo:` fallback targeted to `net.osmand.plus` / `net.osmand`.
-   - Supports travel profiles (`car`, `pedestrian`, `bicycle`, `hiking`, `motorcycle`, `truck`, `boat`) and navigation controls (`stop`, `pause`, `resume`, `mute`, `unmute`).
+5. **Porter & Shizuku Compatibility (Privileged ADB/Root Control)**
+   - Built with native **Porter SDK (`0.9.1`)** + **Shizuku compatibility** (`shizuku-compat`).
+   - AI tool `porter_device_action` supports Wi-Fi/Bluetooth toggles, Android `settings get/put`, force-stopping/launching apps, `input tap/swipe/text/keyevent`, package listing, and shell commands (with configurable Yes/No confirmation for mutating/shell actions).
+   - Includes a one-tap **Enable Accessibility via Porter** helper in Settings.
 
-6. **Compact `arm64-v8a` APK & Easy Updates**
-   - Packages only `arm64-v8a` native TDLib binaries (~33 MB debug APK, even smaller signed release APK).
-   - **GitHub Actions CI (`.github/workflows/android-build.yml`)** automatically runs unit tests, builds an APK artifact on every push, and publishes a **GitHub Release** with the APK attached whenever a `v*` tag (e.g. `v1.0.1`, `v1.1.0`) is pushed.
-   - **In-app Updater:** Go to **Settings → App Updates (GitHub) → Check for Updates** to download newer releases straight on your phone (also compatible with **Obtainium**).
+6. **Confirmation Policy**
+   - Telegram messages (and mutating Porter commands when enabled) **ask for confirmation by default** (spoken *"Yes"* / *"No"* with auto-reopened mic, or **Confirm / Cancel** buttons).
+   - Saying **"send immediately"**, **"run immediately"**, **"without asking"**, or **"skip confirmation"** bypasses confirmation.
 
-## Seamless In-Place Upgrades (Optional Release Keystore)
+7. **Dual Telegram Engines & OsmAnd Navigation**
+   - **Telegram** (in **Settings → Telegram & Accessibility**): TDLib direct API + Android `AccessibilityService` UI fallback.
+   - **OsmAnd:** Official `osmand.api://navigate_search` & `osmand.api://navigate` with `geo:` fallback and voice navigation controls (`stop`, `pause`, `resume`, `mute`, `unmute`).
 
-Android allows upgrading an installed APK **in place (keeping your API keys & TDLib session)** only when the new APK is signed with the same key and has a higher `versionCode`.
-
-To enable consistent signed CI releases on GitHub Actions:
-1. Generate a keystore once locally:
-   ```bash
-   keytool -genkey -v -keystore release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias assistant
-   ```
-2. Add these 4 GitHub Repository Secrets (**Settings → Secrets and variables → Actions**):
-   - `SIGNING_KEYSTORE_BASE64`: output of `base64 -w0 release.jks`
-   - `SIGNING_KEYSTORE_PASSWORD`: your keystore password
-   - `SIGNING_KEY_ALIAS`: `assistant`
-   - `SIGNING_KEY_PASSWORD`: your key password
-
-Once added, every tagged release (`v1.0.1`, `v1.1.0`, ...) automatically builds a minified, signed `arm64-v8a` release APK that upgrades seamlessly over the previous version.
+8. **Compact `arm64-v8a` APK & GitHub Release Updates**
+   - Packages only `arm64-v8a` native binaries (~33 MB debug APK).
+   - **GitHub Actions CI (`.github/workflows/android-build.yml`)** runs unit tests, builds an APK artifact on every push, and publishes a **GitHub Release** with the APK attached whenever a `v*` tag is pushed.
+   - **In-app Updater:** **Settings → App Updates (GitHub) → Check for Updates** downloads newer releases directly on your phone.
 
 ## Local Build & Tests
 

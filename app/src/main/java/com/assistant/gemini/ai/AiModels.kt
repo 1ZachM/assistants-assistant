@@ -16,12 +16,17 @@ enum class AiProvider(val label: String, val subtitle: String) {
 data class AiToolCall(
     val id: String,
     val name: String,
-    val args: JsonObject
+    val args: JsonObject,
+    val thoughtSignature: String? = null
 )
 
 sealed class AiTurn {
     data class User(val text: String) : AiTurn()
-    data class AssistantText(val text: String) : AiTurn()
+    data class AssistantText(
+        val text: String,
+        val thoughtSignature: String? = null
+    ) : AiTurn()
+
     data class AssistantToolCalls(
         val calls: List<AiToolCall>,
         val text: String? = null
@@ -40,6 +45,10 @@ sealed class AiReply {
         val spokenText: String? = null
     ) : AiReply()
 
-    data class Text(val text: String) : AiReply()
+    data class Text(
+        val text: String,
+        val thoughtSignature: String? = null
+    ) : AiReply()
+
     data class Error(val message: String) : AiReply()
 }

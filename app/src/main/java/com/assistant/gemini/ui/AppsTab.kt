@@ -1,0 +1,443 @@
+package com.assistant.gemini.ui
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.assistant.gemini.AssistantApp
+import com.assistant.gemini.apps.InstalledAppEntry
+import com.assistant.gemini.data.AppInteractionConfig
+import com.assistant.gemini.data.AppInteractionMode
+import com.assistant.gemini.porter.PorterCommandBuilder
+import kotlinx.coroutines.launch
+
+private enum class AppListFilter(val label: String) {
+    ALL("All"),
+    SELECTED("Selected"),
+    BUILT_IN("Built-in")
+}
+
+@Composable
+fun AppsTab(
+    app: AssistantApp,
+    onOpenSettingsTab: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val porterState by app.porterController.uiState.collectAsState()
+
+    var installedApps by remember { mutableStateOf(app.installedAppsRepository.loadInstalledApps()) }
+    var searchQuery by remember { mutableStateOf("") }
+    var activeFilter by remember { mutableStateOf(AppListFilter.ALL) }
+    var expandedPackage by remember { mutableStateOf<String?>(null) }
+    var actionFeedback by remember { mutableStateOf<String?>(null) }
+
+    fun updateAppConfig(updatedConfig: AppInteractionConfig) {
+        app.preferences.saveAppConfig(updatedConfig)
+        installedApps = installedApps.map { entry ->
+            if (entry.packageName == updatedConfig.packageName) {
+                entry.copy(config = updatedConfig)
+            } else {
+                entry
+            }
+        }
+    }
+
+    val selectedCount = installedApps.count { it.config.enabled }
+
+    val filteredApps = remember(installedApps, searchQuery, activeFilter) {
+        val needle = searchQuery.trim().lowercase()
+        installedApps.filter { entry ->
+            val filterOk = when (activeFilter) {
+                AppListFilter.ALL -> true
+                AppListFilter.SELECTED -> entry.config.enabled
+                AppListFilter.BUILT_IN -> entry.isBuiltInIntegration
+            }
+            val queryOk = needle.isEmpty() ||
+                entry.displayName.lowercase().contains(needle) ||
+                entry.packageName.lowercase().contains(needle) ||
+                entry.config.aliases.lowercase().contains(needle) ||
+                (entry.builtInTag?.lowercase()?.contains(needle) == true)
+            filterOk && queryOk
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Header + search + filter chips
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "$selectedCount app(s) selected for AI interaction",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Check apps to enable them, then tap any app to configure aliases, mode, and custom AI instructions.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        installedApps = app.installedAppsRepository.loadInstalledApps()
+                        actionFeedback = "Refreshed ${installedApps.size} installed apps."
+                    }
+                ) {
+                    Text("Refresh")
+                }
+            }
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search installed apps or packages...") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AppListFilter.entries.forEach { filter ->
+                    val label = when (filter) {
+                        AppListFilter.ALL -> "${filter.label} (${installedApps.size})"
+                        AppListFilter.SELECTED -> "${filter.label} ($selectedCount)"
+                        AppListFilter.BUILT_IN -> filter.label
+                    }
+                    FilterChip(
+                        selected = activeFilter == filter,
+                        onClick = { activeFilter = filter },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            if (!actionFeedback.isNullOrBlank()) {
+                Text(
+                    text = actionFeedback!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(filteredApps, key = { it.packageName }) { entry ->
+                val isExpanded = expandedPackage == entry.packageName
+                AppConfigCard(
+                    entry = entry,
+                    isExpanded = isExpanded,
+                    porterReady = porterState.isReady,
+                    onToggleExpand = {
+                        expandedPackage = if (isExpanded) null else entry.packageName
+                    },
+                    onToggleChecked = { checked ->
+                        updateAppConfig(entry.config.copy(enabled = checked))
+                    },
+                    onSaveConfig = { updated ->
+                        updateAppConfig(updated)
+                    },
+                    onLaunchApp = {
+                        val launched = launchInstalledApp(context, entry.packageName)
+                        actionFeedback = if (launched) {
+                            "Opened ${entry.displayName}."
+                        } else {
+                            "Couldn't launch ${entry.displayName}."
+                        }
+                    },
+                    onOpenAndroidAppInfo = {
+                        openTargetAppInfo(context, entry.packageName)
+                    },
+                    onForceStopViaPorter = {
+                        scope.launch {
+                            val cmd = PorterCommandBuilder.buildCommand(
+                                action = "force_stop_app",
+                                packageName = entry.packageName
+                            ).getOrNull()
+                            if (cmd != null) {
+                                val res = app.porterController.execShell(cmd)
+                                actionFeedback = if (res.success) {
+                                    "Force-stopped ${entry.displayName} via Porter."
+                                } else {
+                                    res.summary
+                                }
+                            }
+                        }
+                    },
+                    onOpenBuiltInSettings = onOpenSettingsTab
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppConfigCard(
+    entry: InstalledAppEntry,
+    isExpanded: Boolean,
+    porterReady: Boolean,
+    onToggleExpand: () -> Unit,
+    onToggleChecked: (Boolean) -> Unit,
+    onSaveConfig: (AppInteractionConfig) -> Unit,
+    onLaunchApp: () -> Unit,
+    onOpenAndroidAppInfo: () -> Unit,
+    onForceStopViaPorter: () -> Unit,
+    onOpenBuiltInSettings: () -> Unit
+) {
+    val cfg = entry.config
+    var aliasesText by remember(entry.packageName, cfg.aliases) { mutableStateOf(cfg.aliases) }
+    var notesText by remember(entry.packageName, cfg.customNotes) { mutableStateOf(cfg.customNotes) }
+
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (cfg.enabled) Color(0xFF172636) else MaterialTheme.colorScheme.surface
+        ),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpand)
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Checkbox(
+                    checked = cfg.enabled,
+                    onCheckedChange = onToggleChecked
+                )
+                Spacer(Modifier.width(6.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = entry.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (entry.builtInTag != null) {
+                            Text(
+                                text = entry.builtInTag,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF34D399),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFF12352C))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = entry.packageName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (cfg.enabled) {
+                        val meta = buildList {
+                            add(cfg.interactionMode.label)
+                            if (cfg.aliases.isNotBlank()) add("Aliases: ${cfg.aliases}")
+                            if (cfg.customNotes.isNotBlank()) add("Custom notes")
+                        }.joinToString(" • ")
+                        Text(
+                            text = meta,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                TextButton(onClick = onToggleExpand) {
+                    Text(if (isExpanded) "Done" else "Settings")
+                }
+            }
+
+            if (isExpanded) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.background)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Interaction Mode",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AppInteractionMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = cfg.interactionMode == mode,
+                                onClick = {
+                                    onSaveConfig(cfg.copy(enabled = true, interactionMode = mode))
+                                },
+                                label = { Text(mode.label) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = cfg.interactionMode.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    OutlinedTextField(
+                        value = aliasesText,
+                        onValueChange = {
+                            aliasesText = it
+                            onSaveConfig(cfg.copy(aliases = it))
+                        },
+                        label = { Text("Voice Aliases (comma-separated)") },
+                        placeholder = { Text("e.g. music, tunes") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = notesText,
+                        onValueChange = {
+                            notesText = it
+                            onSaveConfig(cfg.copy(customNotes = it))
+                        },
+                        label = { Text("Direct AI Instructions for ${entry.displayName}") },
+                        placeholder = { Text("e.g. Use the top search bar, or prefer Porter commands...") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Confirm before actions", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Tell the AI to confirm before performing sensitive actions in this app.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = cfg.requireConfirmation,
+                            onCheckedChange = { checked ->
+                                onSaveConfig(cfg.copy(requireConfirmation = checked))
+                            }
+                        )
+                    }
+
+                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(onClick = onLaunchApp) {
+                            Text("Open App")
+                        }
+                        OutlinedButton(onClick = onOpenAndroidAppInfo) {
+                            Text("App Info")
+                        }
+                        if (porterReady) {
+                            OutlinedButton(onClick = onForceStopViaPorter) {
+                                Text("Force Stop (Porter)")
+                            }
+                        }
+                        if (entry.isBuiltInIntegration) {
+                            OutlinedButton(onClick = onOpenBuiltInSettings) {
+                                Text("${entry.builtInTag} Setup")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun launchInstalledApp(context: Context, packageName: String): Boolean {
+    val intent = context.packageManager.getLaunchIntentForPackage(packageName)?.apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    } ?: return false
+    return runCatching {
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+}
+
+private fun openTargetAppInfo(context: Context, packageName: String) {
+    runCatching {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null)
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+}

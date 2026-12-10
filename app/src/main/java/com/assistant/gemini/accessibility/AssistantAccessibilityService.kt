@@ -2,8 +2,12 @@ package com.assistant.gemini.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.assistant.gemini.data.AppPreferences
+import com.assistant.gemini.trigger.HardwareTriggerDetector
+import com.assistant.gemini.trigger.TriggerCoordinator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,10 +23,35 @@ data class ScreenNodeSummary(
 
 class AssistantAccessibilityService : AccessibilityService() {
 
+    private lateinit var preferences: AppPreferences
+    private val hardwareTriggerDetector = HardwareTriggerDetector()
+
     override fun onServiceConnected() {
         super.onServiceConnected()
+        preferences = AppPreferences(applicationContext)
         _instance = this
         _isConnected.value = true
+    }
+
+    override fun onKeyEvent(event: KeyEvent?): Boolean {
+        if (event == null) return super.onKeyEvent(null)
+        val prefs = if (::preferences.isInitialized) preferences else AppPreferences(applicationContext)
+        val triggerType = prefs.buttonTriggerType
+        val triggered = hardwareTriggerDetector.onKeyEvent(
+            triggerType = triggerType,
+            keyCode = event.keyCode,
+            action = event.action,
+            repeatCount = event.repeatCount
+        )
+        if (triggered) {
+            TriggerCoordinator.fireVoiceTrigger(
+                context = applicationContext,
+                preferences = prefs,
+                source = "hardware_button:${triggerType.name}"
+            )
+            return true
+        }
+        return super.onKeyEvent(event)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -36,6 +65,7 @@ class AssistantAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        hardwareTriggerDetector.reset()
         if (_instance === this) {
             _instance = null
         }

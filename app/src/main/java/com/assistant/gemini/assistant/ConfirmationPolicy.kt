@@ -2,6 +2,7 @@ package com.assistant.gemini.assistant
 
 import com.assistant.gemini.ai.AiToolCall
 import com.assistant.gemini.gemini.AssistantTools
+import com.assistant.gemini.porter.PorterCommandBuilder
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -21,14 +22,14 @@ data class PendingAction(
 object ConfirmationPolicy {
 
     private val IMMEDIATE_REGEX = Regex(
-        pattern = """\b(send\s+immediately|send\s+right\s+away|without\s+asking|without\s+confirm\w*|no\s+confirmation|don't\s+ask|dont\s+ask|skip\s+confirmation|immediately)\b""",
+        pattern = """\b(send\s+immediately|send\s+right\s+away|run\s+immediately|without\s+asking|without\s+confirm\w*|no\s+confirmation|don't\s+ask|dont\s+ask|skip\s+confirmation|immediately)\b""",
         option = RegexOption.IGNORE_CASE
     )
 
     private val APPROVE_PHRASES = setOf(
         "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "confirmed",
         "send", "send it", "please send", "go ahead", "do it", "affirmative", "yes please",
-        "yes send it", "yes confirm", "send now"
+        "yes send it", "yes confirm", "send now", "run it", "execute"
     )
 
     private val CANCEL_PHRASES = setOf(
@@ -39,7 +40,11 @@ object ConfirmationPolicy {
     fun userRequestedImmediateExecution(utterance: String): Boolean =
         IMMEDIATE_REGEX.containsMatchIn(utterance)
 
-    fun requiresConfirmation(toolCall: AiToolCall, originalUtterance: String): Boolean {
+    fun requiresConfirmation(
+        toolCall: AiToolCall,
+        originalUtterance: String,
+        porterRequireConfirmation: Boolean = true
+    ): Boolean {
         return when (toolCall.name) {
             AssistantTools.TOOL_SEND_TELEGRAM -> {
                 val modelImmediate = toolCall.args["send_immediately"]
@@ -48,7 +53,17 @@ object ConfirmationPolicy {
                 !(modelImmediate || utteranceImmediate)
             }
 
-            // Navigation, app launching, and screen inspection execute directly without confirmation
+            AssistantTools.TOOL_PORTER_ACTION -> {
+                if (!porterRequireConfirmation) return false
+                val action = toolCall.args["action"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (!PorterCommandBuilder.isMutatingAction(action)) return false
+                val modelImmediate = toolCall.args["run_immediately"]
+                    ?.jsonPrimitive?.booleanOrNull ?: false
+                val utteranceImmediate = userRequestedImmediateExecution(originalUtterance)
+                !(modelImmediate || utteranceImmediate)
+            }
+
+            // Navigation, Tasker, app launching, and read-only actions execute directly
             else -> false
         }
     }
@@ -62,6 +77,19 @@ object ConfirmationPolicy {
                     toolCall = toolCall,
                     summary = "Telegram → $recipient: \"$message\"",
                     confirmationPrompt = "Send \"$message\" to $recipient on Telegram? Say yes to confirm or no to cancel."
+                )
+            }
+
+            AssistantTools.TOOL_PORTER_ACTION -> {
+                val action = toolCall.args["action"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val detail = toolCall.args["command"]?.jsonPrimitive?.contentOrNull
+                    ?: toolCall.args["package_name"]?.jsonPrimitive?.contentOrNull
+                    ?: toolCall.args["setting_key"]?.jsonPrimitive?.contentOrNull
+                    ?: action
+                PendingAction(
+                    toolCall = toolCall,
+                    summary = "Porter ($action): $detail",
+                    confirmationPrompt = "Run Porter $action ($detail)? Say yes to confirm or no to cancel."
                 )
             }
 
@@ -86,9 +114,9 @@ object ConfirmationPolicy {
         if (normalized in APPROVE_PHRASES) return ConfirmationDecision.APPROVE
         if (normalized in CANCEL_PHRASES) return ConfirmationDecision.CANCEL
 
-        // Check leading intent words when spoken naturally ("yes go ahead", "no cancel that")
         if (normalized.startsWith("yes ") || normalized.startsWith("yeah ") ||
-            normalized.startsWith("confirm ") || normalized.startsWith("send it")
+            normalized.startsWith("confirm ") || normalized.startsWith("send it") ||
+            normalized.startsWith("run it")
         ) {
             return ConfirmationDecision.APPROVE
         }

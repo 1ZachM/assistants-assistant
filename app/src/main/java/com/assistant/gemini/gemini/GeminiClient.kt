@@ -8,7 +8,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit
 class GeminiClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(40, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 ) {
@@ -93,81 +93,113 @@ class GeminiClient(
         put(
             "contents",
             buildJsonArray {
-                history.forEach { turn ->
-                    when (turn) {
-                        is AiTurn.User -> add(
-                            buildJsonObject {
-                                put("role", "user")
-                                put("parts", buildJsonArray { add(buildJsonObject { put("text", turn.text) }) })
-                            }
-                        )
+                // Group consecutive ToolResult turns into a single user turn to satisfy Gemini 3+/4
+                // parallel function response requirements.
+                var i = 0
+                while (i < history.size) {
+                    when (val turn = history[i]) {
+                        is AiTurn.User -> {
+                            add(
+                                buildJsonObject {
+                                    put("role", "user")
+                                    put(
+                                        "parts",
+                                        buildJsonArray { add(buildJsonObject { put("text", turn.text) }) }
+                                    )
+                                }
+                            )
+                            i++
+                        }
 
-                        is AiTurn.AssistantText -> add(
-                            buildJsonObject {
-                                put("role", "model")
-                                put("parts", buildJsonArray { add(buildJsonObject { put("text", turn.text) }) })
-                            }
-                        )
-
-                        is AiTurn.AssistantToolCalls -> add(
-                            buildJsonObject {
-                                put("role", "model")
-                                put(
-                                    "parts",
-                                    buildJsonArray {
-                                        if (!turn.text.isNullOrBlank()) {
-                                            add(buildJsonObject { put("text", turn.text) })
-                                        }
-                                        turn.calls.forEach { call ->
+                        is AiTurn.AssistantText -> {
+                            add(
+                                buildJsonObject {
+                                    put("role", "model")
+                                    put(
+                                        "parts",
+                                        buildJsonArray {
                                             add(
                                                 buildJsonObject {
-                                                    put(
-                                                        "functionCall",
-                                                        buildJsonObject {
-                                                            put("name", call.name)
-                                                            put("args", call.args)
-                                                        }
-                                                    )
+                                                    put("text", turn.text)
+                                                    if (!turn.thoughtSignature.isNullOrBlank()) {
+                                                        put("thoughtSignature", turn.thoughtSignature)
+                                                    }
                                                 }
                                             )
                                         }
-                                    }
-                                )
-                            }
-                        )
+                                    )
+                                }
+                            )
+                            i++
+                        }
 
-                        is AiTurn.ToolResult -> add(
-                            buildJsonObject {
-                                put("role", "user")
-                                put(
-                                    "parts",
-                                    buildJsonArray {
-                                        add(
-                                            buildJsonObject {
-                                                put(
-                                                    "functionResponse",
+                        is AiTurn.AssistantToolCalls -> {
+                            add(
+                                buildJsonObject {
+                                    put("role", "model")
+                                    put(
+                                        "parts",
+                                        buildJsonArray {
+                                            if (!turn.text.isNullOrBlank()) {
+                                                add(buildJsonObject { put("text", turn.text) })
+                                            }
+                                            turn.calls.forEachIndexed { idx, call ->
+                                                add(
                                                     buildJsonObject {
-                                                        put("name", turn.toolName)
-                                                        put("response", turn.payload)
+                                                        put(
+                                                            "functionCall",
+                                                            buildJsonObject {
+                                                                put("name", call.name)
+                                                                put("args", call.args)
+                                                            }
+                                                        )
+                                                        val sig = call.thoughtSignature
+                                                        if (!sig.isNullOrBlank()) {
+                                                            put("thoughtSignature", sig)
+                                                        } else if (idx == 0) {
+                                                            // Sentinel for cross-provider history replay on Gemini 3+/4
+                                                            put("thoughtSignature", SKIP_THOUGHT_SIGNATURE_VALIDATOR)
+                                                        }
                                                     }
                                                 )
                                             }
-                                        )
-                                    }
-                                )
+                                        }
+                                    )
+                                }
+                            )
+                            i++
+                        }
+
+                        is AiTurn.ToolResult -> {
+                            val groupedParts = buildJsonArray {
+                                while (i < history.size && history[i] is AiTurn.ToolResult) {
+                                    val res = history[i] as AiTurn.ToolResult
+                                    add(
+                                        buildJsonObject {
+                                            put(
+                                                "functionResponse",
+                                                buildJsonObject {
+                                                    put("name", res.toolName)
+                                                    put("response", res.payload)
+                                                }
+                                            )
+                                        }
+                                    )
+                                    i++
+                                }
                             }
-                        )
+                            add(
+                                buildJsonObject {
+                                    put("role", "user")
+                                    put("parts", groupedParts)
+                                }
+                            )
+                        }
                     }
                 }
             }
         )
         put("tools", tools)
-        put(
-            "generationConfig",
-            buildJsonObject {
-                put("temperature", JsonPrimitive(0.2))
-            }
-        )
     }
 
     fun parseGenerateContentResponse(responseJson: String): AiReply {
@@ -183,24 +215,37 @@ class GeminiClient(
 
             val toolCalls = mutableListOf<AiToolCall>()
             val textSnippets = mutableListOf<String>()
+            var lastTextThoughtSignature: String? = null
 
             for (element in parts) {
                 val partObj = element.jsonObject
+                val isThoughtSummary = partObj["thought"]?.jsonPrimitive?.booleanOrNull == true
+                val thoughtSig = partObj["thoughtSignature"]?.jsonPrimitive?.contentOrNull
+                    ?: partObj["thought_signature"]?.jsonPrimitive?.contentOrNull
+
                 val fnCall = partObj["functionCall"]?.jsonObject
                 if (fnCall != null) {
                     val name = fnCall["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     val args = fnCall["args"]?.jsonObject ?: buildJsonObject {}
+                    val id = fnCall["id"]?.jsonPrimitive?.contentOrNull
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "gemini_${UUID.randomUUID()}"
                     if (name.isNotBlank()) {
                         toolCalls += AiToolCall(
-                            id = "gemini_${UUID.randomUUID()}",
+                            id = id,
                             name = name,
-                            args = args
+                            args = args,
+                            thoughtSignature = thoughtSig
                         )
                     }
                 }
+
                 val text = partObj["text"]?.jsonPrimitive?.contentOrNull
-                if (!text.isNullOrBlank()) {
+                if (!text.isNullOrBlank() && !isThoughtSummary) {
                     textSnippets += text.trim()
+                    if (!thoughtSig.isNullOrBlank()) {
+                        lastTextThoughtSignature = thoughtSig
+                    }
                 }
             }
 
@@ -212,7 +257,7 @@ class GeminiClient(
             } else {
                 val combined = textSnippets.joinToString("\n").trim()
                 if (combined.isNotEmpty()) {
-                    AiReply.Text(combined)
+                    AiReply.Text(combined, thoughtSignature = lastTextThoughtSignature)
                 } else {
                     AiReply.Error("Gemini response contained neither text nor tool calls.")
                 }
@@ -229,5 +274,6 @@ class GeminiClient(
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        const val SKIP_THOUGHT_SIGNATURE_VALIDATOR = "skip_thought_signature_validator"
     }
 }

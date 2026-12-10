@@ -4,15 +4,23 @@ import android.content.Context
 import android.content.Intent
 import com.assistant.gemini.accessibility.AssistantAccessibilityService
 import com.assistant.gemini.ai.AiToolCall
+import com.assistant.gemini.apps.InstalledAppsRepository
 import com.assistant.gemini.data.AppPreferences
 import com.assistant.gemini.gemini.AssistantTools
 import com.assistant.gemini.navigation.OsmAndController
+import com.assistant.gemini.porter.PorterCommandBuilder
+import com.assistant.gemini.porter.PorterController
+import com.assistant.gemini.tasker.TaskerController
 import com.assistant.gemini.telegram.TelegramRouter
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
@@ -27,8 +35,16 @@ class ToolExecutor(
     private val context: Context,
     private val preferences: AppPreferences,
     private val telegramRouter: TelegramRouter,
-    private val osmAndController: OsmAndController
+    private val osmAndController: OsmAndController,
+    private val taskerController: TaskerController,
+    private val porterController: PorterController,
+    private val installedAppsRepository: InstalledAppsRepository
 ) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
+
     suspend fun execute(toolCall: AiToolCall): ToolExecutionResult {
         return when (toolCall.name) {
             AssistantTools.TOOL_SEND_TELEGRAM -> executeSendTelegram(toolCall.args)
@@ -36,6 +52,9 @@ class ToolExecutor(
             AssistantTools.TOOL_CONTROL_OSMAND -> executeControlOsmAnd(toolCall.args)
             AssistantTools.TOOL_OPEN_APP -> executeOpenApp(toolCall.args)
             AssistantTools.TOOL_SCREEN_ACTION -> executeScreenAction(toolCall.args)
+            AssistantTools.TOOL_LIST_TASKER_TASKS -> executeListTaskerTasks()
+            AssistantTools.TOOL_RUN_TASKER_TASK -> executeRunTaskerTask(toolCall.args)
+            AssistantTools.TOOL_PORTER_ACTION -> executePorterAction(toolCall.args)
             else -> ToolExecutionResult(
                 success = false,
                 spokenSummary = "Unknown tool: ${toolCall.name}",
@@ -132,18 +151,8 @@ class ToolExecutor(
             )
         }
 
-        val pm = context.packageManager
-        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = pm.queryIntentActivities(mainIntent, 0)
-        val needle = appName.lowercase()
-
-        val match = apps.firstOrNull {
-            it.loadLabel(pm).toString().trim().lowercase() == needle
-        } ?: apps.firstOrNull {
-            it.loadLabel(pm).toString().trim().lowercase().contains(needle)
-        }
-
-        if (match == null) {
+        val resolved = installedAppsRepository.resolvePackageForQuery(appName)
+        if (resolved == null) {
             return ToolExecutionResult(
                 success = false,
                 spokenSummary = "I couldn't find an installed app named $appName.",
@@ -151,9 +160,8 @@ class ToolExecutor(
             )
         }
 
-        val pkg = match.activityInfo.packageName
-        val label = match.loadLabel(pm).toString()
-        val launchIntent = pm.getLaunchIntentForPackage(pkg)?.apply {
+        val (pkg, label) = resolved
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return if (launchIntent != null) {
@@ -180,7 +188,7 @@ class ToolExecutor(
         val service = AssistantAccessibilityService.instance
             ?: return ToolExecutionResult(
                 success = false,
-                spokenSummary = "Accessibility service is not enabled. Enable it in the Telegram tab first.",
+                spokenSummary = "Accessibility service is not enabled. Enable it in Settings first.",
                 payload = buildJsonObject { put("error", "Accessibility service disconnected") }
             )
 
@@ -259,5 +267,136 @@ class ToolExecutor(
                 payload = buildJsonObject { put("error", "Unsupported action $action") }
             )
         }
+    }
+
+    private fun executeListTaskerTasks(): ToolExecutionResult {
+        if (!preferences.taskerEnabled) {
+            return ToolExecutionResult(
+                success = false,
+                spokenSummary = "Tasker integration is disabled in Settings.",
+                payload = buildJsonObject { put("error", "Tasker disabled in Settings") }
+            )
+        }
+
+        val listResult = taskerController.listTasks()
+        return ToolExecutionResult(
+            success = listResult.success,
+            spokenSummary = listResult.message,
+            payload = buildJsonObject {
+                put("success", listResult.success)
+                put("message", listResult.message)
+                put(
+                    "tasks",
+                    buildJsonArray {
+                        listResult.tasks.forEach { task ->
+                            add(
+                                buildJsonObject {
+                                    put("name", task.name)
+                                    if (task.projectName.isNotBlank()) {
+                                        put("project", task.projectName)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                )
+            },
+            feedBackToGemini = true
+        )
+    }
+
+    private fun executeRunTaskerTask(args: JsonObject): ToolExecutionResult {
+        if (!preferences.taskerEnabled) {
+            return ToolExecutionResult(
+                success = false,
+                spokenSummary = "Tasker integration is disabled in Settings.",
+                payload = buildJsonObject { put("error", "Tasker disabled in Settings") }
+            )
+        }
+
+        val taskName = args["task_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val par1 = args["par1"]?.jsonPrimitive?.contentOrNull
+        val par2 = args["par2"]?.jsonPrimitive?.contentOrNull
+        val varsRaw = args["variables_json"]?.jsonPrimitive?.contentOrNull
+
+        val extraVars = parseVariablesJson(varsRaw)
+        val result = taskerController.runTask(
+            taskName = taskName,
+            par1 = par1,
+            par2 = par2,
+            extraVariables = extraVars
+        )
+        return ToolExecutionResult(
+            success = result.success,
+            spokenSummary = result.message,
+            payload = buildJsonObject {
+                put("success", result.success)
+                put("task_name", taskName)
+                put("message", result.message)
+            }
+        )
+    }
+
+    private suspend fun executePorterAction(args: JsonObject): ToolExecutionResult {
+        if (!preferences.porterEnabled) {
+            return ToolExecutionResult(
+                success = false,
+                spokenSummary = "Porter control is disabled in Settings.",
+                payload = buildJsonObject { put("error", "Porter disabled in Settings") }
+            )
+        }
+
+        val action = args["action"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val builtCmd = PorterCommandBuilder.buildCommand(
+            action = action,
+            command = args["command"]?.jsonPrimitive?.contentOrNull,
+            packageName = args["package_name"]?.jsonPrimitive?.contentOrNull,
+            namespace = args["namespace"]?.jsonPrimitive?.contentOrNull,
+            settingKey = args["setting_key"]?.jsonPrimitive?.contentOrNull,
+            settingValue = args["setting_value"]?.jsonPrimitive?.contentOrNull,
+            x = args["x"]?.jsonPrimitive?.intOrNull ?: args["x"]?.jsonPrimitive?.doubleOrNull?.toInt(),
+            y = args["y"]?.jsonPrimitive?.intOrNull ?: args["y"]?.jsonPrimitive?.doubleOrNull?.toInt(),
+            x2 = args["x2"]?.jsonPrimitive?.intOrNull ?: args["x2"]?.jsonPrimitive?.doubleOrNull?.toInt(),
+            y2 = args["y2"]?.jsonPrimitive?.intOrNull ?: args["y2"]?.jsonPrimitive?.doubleOrNull?.toInt(),
+            text = args["text"]?.jsonPrimitive?.contentOrNull,
+            keycode = args["keycode"]?.jsonPrimitive?.contentOrNull,
+            enabled = args["enabled"]?.jsonPrimitive?.booleanOrNull
+        )
+
+        val shellCmd = builtCmd.getOrElse { err ->
+            val msg = err.message ?: "Invalid Porter arguments."
+            return ToolExecutionResult(
+                success = false,
+                spokenSummary = msg,
+                payload = buildJsonObject { put("error", msg) }
+            )
+        }
+
+        val execRes = porterController.execShell(shellCmd)
+        val feedBack = !PorterCommandBuilder.isMutatingAction(action) ||
+            (action.equals("shell", ignoreCase = true) && execRes.output.isNotBlank())
+
+        return ToolExecutionResult(
+            success = execRes.success,
+            spokenSummary = execRes.summary,
+            payload = buildJsonObject {
+                put("success", execRes.success)
+                put("action", action)
+                put("exit_code", execRes.exitCode)
+                put("output", execRes.output.take(2000))
+                if (execRes.errors.isNotBlank()) {
+                    put("errors", execRes.errors.take(1000))
+                }
+            },
+            feedBackToGemini = feedBack
+        )
+    }
+
+    private fun parseVariablesJson(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = json.parseToJsonElement(raw).jsonObject
+            obj.mapValues { (_, v) -> v.jsonPrimitive.contentOrNull ?: v.toString() }
+        }.getOrDefault(emptyMap())
     }
 }

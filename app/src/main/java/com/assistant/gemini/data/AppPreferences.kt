@@ -3,6 +3,9 @@ package com.assistant.gemini.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.assistant.gemini.ai.AiProvider
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 enum class TelegramDeliveryMode(val label: String, val description: String) {
     AUTO("Auto (TDLib → Accessibility)", "Uses TDLib when signed in; falls back to Accessibility UI automation."),
@@ -10,9 +13,43 @@ enum class TelegramDeliveryMode(val label: String, val description: String) {
     ACCESSIBILITY_ONLY("Accessibility Only", "Automates the installed Telegram app on screen.")
 }
 
+enum class ButtonTriggerType(val label: String, val description: String) {
+    NONE("Off", "No hardware button trigger."),
+    DOUBLE_TAP_VOLUME_UP("Double-tap Vol Up", "Press Volume Up twice quickly to start listening."),
+    DOUBLE_TAP_VOLUME_DOWN("Double-tap Vol Down", "Press Volume Down twice quickly to start listening."),
+    LONG_PRESS_VOLUME_UP("Long-press Vol Up", "Hold Volume Up for ~0.6s to start listening."),
+    LONG_PRESS_VOLUME_DOWN("Long-press Vol Down", "Hold Volume Down for ~0.6s to start listening."),
+    VOLUME_UP_AND_DOWN("Vol Up + Vol Down", "Press both Volume buttons together to start listening.")
+}
+
+@Serializable
+enum class AppInteractionMode(val label: String, val description: String) {
+    AUTO("Auto", "Pick the best available method (direct integration, Accessibility, or Porter)."),
+    DIRECT_INTEGRATION("Direct Integration", "Use built-in API/Intent integration when available (Telegram, OsmAnd, Tasker)."),
+    ACCESSIBILITY_UI("Accessibility UI", "Launch app and automate UI taps/typing via AccessibilityService."),
+    PORTER_ADB("Porter (ADB/Shell)", "Control app via Porter / Shizuku ADB commands."),
+    LAUNCH_ONLY("Launch Only", "Only open this app without automating clicks inside it.")
+}
+
+@Serializable
+data class AppInteractionConfig(
+    val packageName: String,
+    val displayName: String,
+    val enabled: Boolean = false,
+    val interactionMode: AppInteractionMode = AppInteractionMode.AUTO,
+    val aliases: String = "",
+    val customNotes: String = "",
+    val requireConfirmation: Boolean = false
+)
+
 class AppPreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("gemini_assistant_prefs", Context.MODE_PRIVATE)
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     var aiProvider: AiProvider
         get() {
@@ -75,6 +112,66 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_GITHUB_REPO, DEFAULT_GITHUB_REPO) ?: DEFAULT_GITHUB_REPO
         set(value) = prefs.edit().putString(KEY_GITHUB_REPO, value.trim().ifEmpty { DEFAULT_GITHUB_REPO }).apply()
 
+    // --- Hardware & Voice Triggers ---
+
+    var buttonTriggerType: ButtonTriggerType
+        get() {
+            val raw = prefs.getString(KEY_BUTTON_TRIGGER_TYPE, ButtonTriggerType.DOUBLE_TAP_VOLUME_UP.name)
+            return runCatching { ButtonTriggerType.valueOf(raw ?: "") }
+                .getOrDefault(ButtonTriggerType.DOUBLE_TAP_VOLUME_UP)
+        }
+        set(value) = prefs.edit().putString(KEY_BUTTON_TRIGGER_TYPE, value.name).apply()
+
+    var wakeWordEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WAKE_WORD_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_WAKE_WORD_ENABLED, value).apply()
+
+    var wakePhrasesRaw: String
+        get() = prefs.getString(KEY_WAKE_PHRASES, DEFAULT_WAKE_PHRASES) ?: DEFAULT_WAKE_PHRASES
+        set(value) = prefs.edit()
+            .putString(KEY_WAKE_PHRASES, value.trim().ifEmpty { DEFAULT_WAKE_PHRASES })
+            .apply()
+
+    fun wakePhrasesList(): List<String> = parseWakePhrases(wakePhrasesRaw)
+
+    var triggerHapticFeedback: Boolean
+        get() = prefs.getBoolean(KEY_TRIGGER_HAPTIC, true)
+        set(value) = prefs.edit().putBoolean(KEY_TRIGGER_HAPTIC, value).apply()
+
+    // --- Tasker & Porter ---
+
+    var taskerEnabled: Boolean
+        get() = prefs.getBoolean(KEY_TASKER_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_TASKER_ENABLED, value).apply()
+
+    var porterEnabled: Boolean
+        get() = prefs.getBoolean(KEY_PORTER_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_PORTER_ENABLED, value).apply()
+
+    var porterRequireConfirmation: Boolean
+        get() = prefs.getBoolean(KEY_PORTER_CONFIRM, true)
+        set(value) = prefs.edit().putBoolean(KEY_PORTER_CONFIRM, value).apply()
+
+    // --- Per-App Selection & Direct Interaction Settings ---
+
+    fun getAppConfigs(): Map<String, AppInteractionConfig> {
+        val raw = prefs.getString(KEY_APP_CONFIGS_JSON, null) ?: return emptyMap()
+        return runCatching {
+            json.decodeFromString<Map<String, AppInteractionConfig>>(raw)
+        }.getOrDefault(emptyMap())
+    }
+
+    fun getAppConfig(packageName: String): AppInteractionConfig? = getAppConfigs()[packageName]
+
+    fun saveAppConfig(config: AppInteractionConfig) {
+        val updated = getAppConfigs().toMutableMap()
+        updated[config.packageName] = config
+        prefs.edit().putString(KEY_APP_CONFIGS_JSON, json.encodeToString(updated)).apply()
+    }
+
+    fun getEnabledAppConfigs(): List<AppInteractionConfig> =
+        getAppConfigs().values.filter { it.enabled }.sortedBy { it.displayName.lowercase() }
+
     fun hasActiveAiKey(): Boolean = when (aiProvider) {
         AiProvider.GEMINI -> geminiApiKey.isNotBlank()
         AiProvider.OPENROUTER -> openRouterApiKey.isNotBlank()
@@ -86,23 +183,39 @@ class AppPreferences(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
-        const val DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash"
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+        const val DEFAULT_OPENROUTER_MODEL = "google/gemini-3.5-flash-lite"
         const val DEFAULT_GITHUB_REPO = "1ZachM/assistants-assistant"
+        const val DEFAULT_WAKE_PHRASES = "okay friday, hey friday"
 
         val GEMINI_MODELS = listOf(
-            "gemini-2.5-flash",
-            "gemini-2.5-pro",
-            "gemini-2.0-flash"
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-3.6-flash",
+            "gemini-4-hydrogen",
+            "gemini-2.5-flash-lite"
         )
 
         val OPENROUTER_PRESET_MODELS = listOf(
-            "google/gemini-2.5-flash",
-            "google/gemini-2.5-pro",
+            "google/gemini-3.5-flash-lite",
+            "google/gemini-3.6-flash",
             "anthropic/claude-sonnet-4",
             "openai/gpt-4o-mini",
             "meta-llama/llama-3.3-70b-instruct"
         )
+
+        val WAKE_PHRASE_PRESETS = listOf(
+            "okay friday, hey friday",
+            "hey jarvis, okay jarvis",
+            "hey nova, okay nova",
+            "hey assistant, computer"
+        )
+
+        fun parseWakePhrases(raw: String): List<String> =
+            raw.split(",", "\n", ";")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
 
         private const val KEY_AI_PROVIDER = "ai_provider"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
@@ -117,5 +230,13 @@ class AppPreferences(context: Context) {
         private const val KEY_SPEAK_RESPONSES = "speak_responses"
         private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
         private const val KEY_GITHUB_REPO = "github_repo"
+        private const val KEY_BUTTON_TRIGGER_TYPE = "button_trigger_type"
+        private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
+        private const val KEY_WAKE_PHRASES = "wake_phrases"
+        private const val KEY_TRIGGER_HAPTIC = "trigger_haptic"
+        private const val KEY_TASKER_ENABLED = "tasker_enabled"
+        private const val KEY_PORTER_ENABLED = "porter_enabled"
+        private const val KEY_PORTER_CONFIRM = "porter_confirm"
+        private const val KEY_APP_CONFIGS_JSON = "app_configs_json"
     }
 }

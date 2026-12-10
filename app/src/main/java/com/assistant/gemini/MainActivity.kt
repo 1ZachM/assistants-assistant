@@ -3,7 +3,9 @@ package com.assistant.gemini
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -11,6 +13,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.assistant.gemini.accessibility.AssistantAccessibilityService
+import com.assistant.gemini.trigger.HardwareTriggerDetector
+import com.assistant.gemini.trigger.TriggerCoordinator
+import com.assistant.gemini.trigger.WakeWordForegroundService
 import com.assistant.gemini.ui.AssistantRootScreen
 import com.assistant.gemini.ui.AssistantTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,11 +28,22 @@ class MainActivity : ComponentActivity() {
     private val hasMicPermission = MutableStateFlow(false)
     private val hasLocationPermission = MutableStateFlow(false)
     private var listenAfterMicGrant = false
+    private var enableWakeWordAfterMicGrant = false
+    private val localKeyTriggerDetector = HardwareTriggerDetector()
 
     private val recordAudioPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasMicPermission.value = granted
+        if (granted && enableWakeWordAfterMicGrant) {
+            enableWakeWordAfterMicGrant = false
+            app.preferences.wakeWordEnabled = true
+            requestNotificationPermissionIfNeeded()
+            app.syncWakeWordService()
+        } else {
+            enableWakeWordAfterMicGrant = false
+        }
+
         if (granted && listenAfterMicGrant) {
             listenAfterMicGrant = false
             startVoiceCapture()
@@ -39,6 +56,12 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         hasLocationPermission.value = results.values.any { it }
+    }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        app.syncWakeWordService()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,7 +83,10 @@ class MainActivity : ComponentActivity() {
                         recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     },
                     onRequestMicAndListen = { ensureAudioPermissionAndListen() },
-                    onStopListening = { app.speechManager.stopListening() },
+                    onStopListening = {
+                        app.speechManager.stopListening()
+                        WakeWordForegroundService.setPausedForActiveSession(false)
+                    },
                     onRequestLocationPermission = {
                         locationPermissionLauncher.launch(
                             arrayOf(
@@ -68,25 +94,102 @@ class MainActivity : ComponentActivity() {
                                 Manifest.permission.ACCESS_FINE_LOCATION
                             )
                         )
+                    },
+                    onToggleWakeWord = { enabled ->
+                        handleWakeWordToggle(enabled)
                     }
                 )
             }
         }
 
-        if (intent?.action == Intent.ACTION_ASSIST && app.preferences.onboardingCompleted) {
-            ensureAudioPermissionAndListen()
-        }
+        handleIncomingIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
         refreshPermissionStates()
+        app.porterController.refreshAvailability()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == Intent.ACTION_ASSIST) {
-            ensureAudioPermissionAndListen()
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Fallback hardware key trigger inside the app if AccessibilityService is not connected
+        if (!AssistantAccessibilityService.isConnected.value) {
+            val triggered = localKeyTriggerDetector.onKeyEvent(
+                triggerType = app.preferences.buttonTriggerType,
+                keyCode = event.keyCode,
+                action = event.action,
+                repeatCount = event.repeatCount
+            )
+            if (triggered) {
+                app.ttsManager.stop()
+                ensureAudioPermissionAndListen()
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        when (intent?.action) {
+            Intent.ACTION_ASSIST -> {
+                if (app.preferences.onboardingCompleted) {
+                    app.ttsManager.stop()
+                    ensureAudioPermissionAndListen()
+                }
+            }
+
+            TriggerCoordinator.ACTION_TRIGGER_VOICE -> {
+                app.ttsManager.stop()
+                ensureAudioPermissionAndListen()
+            }
+
+            TriggerCoordinator.ACTION_RUN_COMMAND -> {
+                val cmd = intent.getStringExtra(TriggerCoordinator.EXTRA_COMMAND).orEmpty().trim()
+                if (cmd.isNotEmpty()) {
+                    app.ttsManager.stop()
+                    lifecycleScope.launch {
+                        val shouldReopenMic = app.orchestrator.handleUserInput(cmd)
+                        if (shouldReopenMic) {
+                            ensureAudioPermissionAndListen()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun handleWakeWordToggle(enabled: Boolean) {
+        if (!enabled) {
+            app.preferences.wakeWordEnabled = false
+            app.syncWakeWordService()
+            return
+        }
+        refreshPermissionStates()
+        if (hasMicPermission.value) {
+            app.preferences.wakeWordEnabled = true
+            requestNotificationPermissionIfNeeded()
+            app.syncWakeWordService()
+        } else {
+            enableWakeWordAfterMicGrant = true
+            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
@@ -118,16 +221,25 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startVoiceCapture() {
+        WakeWordForegroundService.setPausedForActiveSession(true)
         app.speechManager.startListening(
             onResult = { transcript ->
                 lifecycleScope.launch {
-                    val shouldReopenMic = app.orchestrator.handleUserInput(transcript)
-                    if (shouldReopenMic) {
-                        ensureAudioPermissionAndListen()
+                    try {
+                        val shouldReopenMic = app.orchestrator.handleUserInput(transcript)
+                        if (shouldReopenMic) {
+                            ensureAudioPermissionAndListen()
+                        } else {
+                            WakeWordForegroundService.setPausedForActiveSession(false)
+                        }
+                    } catch (e: Exception) {
+                        WakeWordForegroundService.setPausedForActiveSession(false)
                     }
                 }
             },
-            onError = { /* Error is surfaced via SpeechRecognizerManager.state */ }
+            onError = {
+                WakeWordForegroundService.setPausedForActiveSession(false)
+            }
         )
     }
 }

@@ -283,7 +283,7 @@ fun SetupWizardScreen(
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                Text("Model", style = MaterialTheme.typography.labelMedium)
+                                Text("Model Presets", style = MaterialTheme.typography.labelMedium)
                                 Row(
                                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -299,6 +299,16 @@ fun SetupWizardScreen(
                                         )
                                     }
                                 }
+                                OutlinedTextField(
+                                    value = geminiModel,
+                                    onValueChange = {
+                                        geminiModel = it
+                                        app.preferences.geminiModel = it
+                                    },
+                                    label = { Text("Custom Gemini Model ID") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
                         } else {
                             WizardCard(
@@ -597,12 +607,15 @@ fun SetupWizardScreen(
                                 modifier = Modifier.padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                val porterState by app.porterController.uiState.collectAsState()
                                 Text("Prerequisite Checklist", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 ChecklistRow("Microphone Permission", hasMicPermission)
                                 ChecklistRow("AI Key (${selectedProvider.label})", aiKeyReady)
                                 ChecklistRow("Telegram TDLib", tdAuthState is TdAuthUiState.Ready)
-                                ChecklistRow("Telegram / UI Accessibility", isAccessibilityConnected)
+                                ChecklistRow("Accessibility (UI + Button Triggers)", isAccessibilityConnected)
                                 ChecklistRow("OsmAnd Installed", osmandPkg != null)
+                                ChecklistRow("Tasker Detected", app.taskerController.isInstalled())
+                                ChecklistRow("Porter / Shizuku Ready", porterState.isReady)
                             }
                         }
 
@@ -611,11 +624,12 @@ fun SetupWizardScreen(
                                 modifier = Modifier.padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("How Voice Confirmation Works", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Triggers & Voice Examples", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "• Default (asks first):\n  \"Text Mander with Telegram: Heading home. Do you need anything sweetheart?\"\n  → App reads it back and listens for \"Yes\" or \"No\".\n\n" +
-                                        "• Send immediately (skips confirmation):\n  \"Text Mander on Telegram immediately: I'm outside.\"\n\n" +
-                                        "• OsmAnd Navigation:\n  \"Navigate to Golden Gate Bridge with OsmAnd\"\n  \"Walk to the nearest bakery with OsmAnd\"\n  \"Mute OsmAnd\" / \"Stop navigation in OsmAnd\"",
+                                    "• Triggers (Settings → Triggers):\n  Double-tap Volume Up (or customize button), or enable hands-free wake phrase (e.g. \"okay Friday\").\n\n" +
+                                        "• Telegram (asks first by default):\n  \"Text Mander with Telegram: Heading home. Do you need anything sweetheart?\"\n  \"Text Mander on Telegram immediately: I'm outside.\"\n\n" +
+                                        "• Tasker & Porter:\n  \"List my Tasker tasks\" / \"Run my Bedtime routine in Tasker\"\n  \"Turn off Wi-Fi using Porter\" / \"Force stop Spotify via Porter\"\n\n" +
+                                        "• OsmAnd Navigation:\n  \"Navigate to Golden Gate Bridge with OsmAnd\"",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

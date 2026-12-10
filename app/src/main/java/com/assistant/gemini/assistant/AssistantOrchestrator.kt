@@ -6,6 +6,8 @@ import com.assistant.gemini.ai.AiToolCall
 import com.assistant.gemini.ai.AiTurn
 import com.assistant.gemini.data.AppPreferences
 import com.assistant.gemini.gemini.AssistantTools
+import com.assistant.gemini.porter.PorterController
+import com.assistant.gemini.tasker.TaskerController
 import com.assistant.gemini.voice.TtsManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,7 +32,9 @@ class AssistantOrchestrator(
     private val preferences: AppPreferences,
     private val aiClient: AiRouterClient,
     private val toolExecutor: ToolExecutor,
-    private val ttsManager: TtsManager
+    private val ttsManager: TtsManager,
+    private val taskerController: TaskerController,
+    private val porterController: PorterController
 ) {
     private val conversationHistory = mutableListOf<AiTurn>()
 
@@ -38,7 +42,7 @@ class AssistantOrchestrator(
         listOf(
             ChatEntry(
                 role = ChatRole.ASSISTANT,
-                text = "Ready. Tap the mic and try: \"Text Mander with Telegram: Heading home. Do you need anything sweetheart?\" or \"Navigate to Central Park with OsmAnd\"."
+                text = "Ready. Tap the mic, use your trigger button, or say your wake phrase (e.g. \"okay Friday\"). Try Telegram, OsmAnd, Tasker tasks, or Porter controls."
             )
         )
     )
@@ -119,6 +123,13 @@ class AssistantOrchestrator(
         )
     }
 
+    private fun buildSystemPrompt(): String = AssistantTools.systemPrompt(
+        defaultOsmAndProfile = preferences.osmandDefaultProfile,
+        enabledApps = preferences.getEnabledAppConfigs(),
+        taskerAvailable = preferences.taskerEnabled && taskerController.isInstalled(),
+        porterAvailable = preferences.porterEnabled && porterController.uiState.value.isReady
+    )
+
     private suspend fun processWithAi(userText: String): Boolean {
         _isBusy.value = true
         try {
@@ -126,42 +137,61 @@ class AssistantOrchestrator(
             trimHistoryIfNeeded()
 
             val reply = aiClient.generate(
-                systemInstruction = AssistantTools.systemPrompt(preferences.osmandDefaultProfile),
+                systemInstruction = buildSystemPrompt(),
                 history = conversationHistory.toList()
             )
 
-            return when (reply) {
-                is AiReply.Error -> {
-                    appendEntry(ChatEntry(role = ChatRole.ERROR, text = reply.message))
-                    speakIfEnabled(reply.message)
-                    false
-                }
-
-                is AiReply.Text -> {
-                    conversationHistory.add(AiTurn.AssistantText(reply.text))
-                    appendEntry(ChatEntry(role = ChatRole.ASSISTANT, text = reply.text))
-                    speakIfEnabled(reply.text)
-                    false
-                }
-
-                is AiReply.ToolCalls -> {
-                    conversationHistory.add(AiTurn.AssistantToolCalls(reply.calls, reply.spokenText))
-                    handleToolCalls(reply.calls, originalUtterance = userText)
-                }
-            }
+            return handleAiReply(reply, originalUtterance = userText, remainingHops = MAX_TOOL_HOPS)
         } finally {
             _isBusy.value = false
         }
     }
 
+    private suspend fun handleAiReply(
+        reply: AiReply,
+        originalUtterance: String,
+        remainingHops: Int
+    ): Boolean {
+        return when (reply) {
+            is AiReply.Error -> {
+                appendEntry(ChatEntry(role = ChatRole.ERROR, text = reply.message))
+                speakIfEnabled(reply.message)
+                false
+            }
+
+            is AiReply.Text -> {
+                conversationHistory.add(AiTurn.AssistantText(reply.text, reply.thoughtSignature))
+                appendEntry(ChatEntry(role = ChatRole.ASSISTANT, text = reply.text))
+                speakIfEnabled(reply.text)
+                false
+            }
+
+            is AiReply.ToolCalls -> {
+                conversationHistory.add(AiTurn.AssistantToolCalls(reply.calls, reply.spokenText))
+                handleToolCalls(
+                    calls = reply.calls,
+                    originalUtterance = originalUtterance,
+                    remainingHops = remainingHops
+                )
+            }
+        }
+    }
+
     private suspend fun handleToolCalls(
         calls: List<AiToolCall>,
-        originalUtterance: String
+        originalUtterance: String,
+        remainingHops: Int
     ): Boolean {
-        var shouldListenForConfirmation = false
+        var needsFollowUp = false
+        var lastSpokenSummary: String? = null
 
         for (call in calls) {
-            if (ConfirmationPolicy.requiresConfirmation(call, originalUtterance)) {
+            val requiresConfirm = ConfirmationPolicy.requiresConfirmation(
+                toolCall = call,
+                originalUtterance = originalUtterance,
+                porterRequireConfirmation = preferences.porterRequireConfirmation
+            )
+            if (requiresConfirm) {
                 val pending = ConfirmationPolicy.buildPendingAction(call)
                 _pendingAction.value = pending
                 appendEntry(
@@ -172,65 +202,68 @@ class AssistantOrchestrator(
                     )
                 )
                 speakIfEnabled(pending.confirmationPrompt)
-                shouldListenForConfirmation = preferences.autoListenForConfirmation
-                break
+                return preferences.autoListenForConfirmation
             } else {
-                executeToolAndRecord(call)
+                val result = toolExecutor.execute(call)
+                conversationHistory.add(AiTurn.ToolResult(call.id, call.name, result.payload))
+                appendEntry(
+                    ChatEntry(
+                        role = if (result.success) ChatRole.TOOL else ChatRole.ERROR,
+                        text = result.spokenSummary,
+                        badge = call.name
+                    )
+                )
+                if (result.feedBackToGemini) {
+                    needsFollowUp = true
+                } else {
+                    lastSpokenSummary = result.spokenSummary
+                }
             }
         }
 
-        return shouldListenForConfirmation
+        if (needsFollowUp && remainingHops > 0) {
+            val followUp = aiClient.generate(
+                systemInstruction = buildSystemPrompt(),
+                history = conversationHistory.toList()
+            )
+            return handleAiReply(
+                reply = followUp,
+                originalUtterance = originalUtterance,
+                remainingHops = remainingHops - 1
+            )
+        } else if (!lastSpokenSummary.isNullOrBlank()) {
+            speakIfEnabled(lastSpokenSummary)
+        }
+
+        return false
     }
 
     private suspend fun executePendingActionInternal(pending: PendingAction) {
         _pendingAction.value = null
         _isBusy.value = true
         try {
-            executeToolAndRecord(pending.toolCall)
+            val result = toolExecutor.execute(pending.toolCall)
+            conversationHistory.add(
+                AiTurn.ToolResult(pending.toolCall.id, pending.toolCall.name, result.payload)
+            )
+            appendEntry(
+                ChatEntry(
+                    role = if (result.success) ChatRole.TOOL else ChatRole.ERROR,
+                    text = result.spokenSummary,
+                    badge = pending.toolCall.name
+                )
+            )
+            if (result.feedBackToGemini) {
+                val followUp = aiClient.generate(
+                    systemInstruction = buildSystemPrompt(),
+                    history = conversationHistory.toList()
+                )
+                handleAiReply(followUp, originalUtterance = "", remainingHops = 1)
+            } else {
+                speakIfEnabled(result.spokenSummary)
+            }
         } finally {
             _isBusy.value = false
-        }
-    }
-
-    private suspend fun executeToolAndRecord(call: AiToolCall) {
-        val result = toolExecutor.execute(call)
-        conversationHistory.add(AiTurn.ToolResult(call.id, call.name, result.payload))
-
-        appendEntry(
-            ChatEntry(
-                role = if (result.success) ChatRole.TOOL else ChatRole.ERROR,
-                text = result.spokenSummary,
-                badge = call.name
-            )
-        )
-
-        if (result.feedBackToGemini) {
-            val followUp = aiClient.generate(
-                systemInstruction = AssistantTools.systemPrompt(preferences.osmandDefaultProfile),
-                history = conversationHistory.toList()
-            )
-            when (followUp) {
-                is AiReply.Text -> {
-                    conversationHistory.add(AiTurn.AssistantText(followUp.text))
-                    appendEntry(ChatEntry(role = ChatRole.ASSISTANT, text = followUp.text))
-                    speakIfEnabled(followUp.text)
-                }
-
-                is AiReply.Error -> {
-                    appendEntry(ChatEntry(role = ChatRole.ERROR, text = followUp.message))
-                    speakIfEnabled(followUp.message)
-                }
-
-                is AiReply.ToolCalls -> {
-                    conversationHistory.add(AiTurn.AssistantToolCalls(followUp.calls, followUp.spokenText))
-                    followUp.spokenText?.let {
-                        appendEntry(ChatEntry(role = ChatRole.ASSISTANT, text = it))
-                        speakIfEnabled(it)
-                    }
-                }
-            }
-        } else {
-            speakIfEnabled(result.spokenSummary)
         }
     }
 
@@ -248,5 +281,9 @@ class AssistantOrchestrator(
         while (conversationHistory.size > 24) {
             conversationHistory.removeAt(0)
         }
+    }
+
+    companion object {
+        private const val MAX_TOOL_HOPS = 4
     }
 }

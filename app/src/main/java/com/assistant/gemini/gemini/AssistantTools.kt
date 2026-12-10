@@ -1,5 +1,6 @@
 package com.assistant.gemini.gemini
 
+import com.assistant.gemini.data.AppInteractionConfig
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -27,6 +28,9 @@ object AssistantTools {
     const val TOOL_CONTROL_OSMAND = "control_osmand"
     const val TOOL_OPEN_APP = "open_app"
     const val TOOL_SCREEN_ACTION = "screen_action"
+    const val TOOL_LIST_TASKER_TASKS = "list_tasker_tasks"
+    const val TOOL_RUN_TASKER_TASK = "run_tasker_task"
+    const val TOOL_PORTER_ACTION = "porter_device_action"
 
     val ALL_DECLARATIONS: List<ToolDeclarationSpec> = listOf(
         ToolDeclarationSpec(
@@ -104,12 +108,12 @@ object AssistantTools {
         ),
         ToolDeclarationSpec(
             name = TOOL_OPEN_APP,
-            description = "Launch an installed Android app by its display name (e.g. Telegram, OsmAnd, Spotify).",
+            description = "Launch an installed Android app by its display name or user-configured alias (e.g. Telegram, OsmAnd, Spotify, Tasker).",
             params = listOf(
                 ToolParamSpec(
                     name = "app_name",
                     type = "string",
-                    description = "Human-readable app name.",
+                    description = "Human-readable app name or alias.",
                     required = true
                 )
             )
@@ -135,28 +139,170 @@ object AssistantTools {
                     description = "Text to type when action is 'type'."
                 )
             )
+        ),
+        ToolDeclarationSpec(
+            name = TOOL_LIST_TASKER_TASKS,
+            description = "List all named Tasker automation tasks available on this Android device so you can find the right task name before running it.",
+            params = emptyList()
+        ),
+        ToolDeclarationSpec(
+            name = TOOL_RUN_TASKER_TASK,
+            description = "Run a Tasker task by exact name, optionally passing %par1, %par2, or extra Tasker local variables.",
+            params = listOf(
+                ToolParamSpec(
+                    name = "task_name",
+                    type = "string",
+                    description = "Exact name of the Tasker task to run.",
+                    required = true
+                ),
+                ToolParamSpec(
+                    name = "par1",
+                    type = "string",
+                    description = "Optional first parameter passed to Tasker as %par1."
+                ),
+                ToolParamSpec(
+                    name = "par2",
+                    type = "string",
+                    description = "Optional second parameter passed to Tasker as %par2."
+                ),
+                ToolParamSpec(
+                    name = "variables_json",
+                    type = "string",
+                    description = "Optional JSON object string of extra local variables, e.g. '{\"brightness\":\"50\"}'."
+                )
+            )
+        ),
+        ToolDeclarationSpec(
+            name = TOOL_PORTER_ACTION,
+            description = "Perform privileged Android ADB/shell device or app control through Porter (or Shizuku).",
+            params = listOf(
+                ToolParamSpec(
+                    name = "action",
+                    type = "string",
+                    description = "One of: shell, tap, swipe, input_text, keyevent, launch_app, force_stop_app, get_setting, put_setting, toggle_wifi, toggle_bluetooth, list_packages, whoami.",
+                    required = true
+                ),
+                ToolParamSpec(
+                    name = "command",
+                    type = "string",
+                    description = "Shell command string when action is 'shell'."
+                ),
+                ToolParamSpec(
+                    name = "package_name",
+                    type = "string",
+                    description = "Android package name for launch_app or force_stop_app."
+                ),
+                ToolParamSpec(
+                    name = "namespace",
+                    type = "string",
+                    description = "Settings namespace for get_setting/put_setting: system, secure, or global."
+                ),
+                ToolParamSpec(
+                    name = "setting_key",
+                    type = "string",
+                    description = "Android settings key for get_setting/put_setting."
+                ),
+                ToolParamSpec(
+                    name = "setting_value",
+                    type = "string",
+                    description = "New value for put_setting."
+                ),
+                ToolParamSpec(
+                    name = "x",
+                    type = "number",
+                    description = "Start X coordinate for tap/swipe."
+                ),
+                ToolParamSpec(
+                    name = "y",
+                    type = "number",
+                    description = "Start Y coordinate for tap/swipe."
+                ),
+                ToolParamSpec(
+                    name = "x2",
+                    type = "number",
+                    description = "End X coordinate for swipe."
+                ),
+                ToolParamSpec(
+                    name = "y2",
+                    type = "number",
+                    description = "End Y coordinate for swipe."
+                ),
+                ToolParamSpec(
+                    name = "text",
+                    type = "string",
+                    description = "Text to inject for input_text."
+                ),
+                ToolParamSpec(
+                    name = "keycode",
+                    type = "string",
+                    description = "Android keyevent code or name (e.g. KEYCODE_MEDIA_PLAY_PAUSE, KEYCODE_HOME) for keyevent."
+                ),
+                ToolParamSpec(
+                    name = "enabled",
+                    type = "boolean",
+                    description = "True to enable or false to disable for toggle_wifi / toggle_bluetooth."
+                ),
+                ToolParamSpec(
+                    name = "run_immediately",
+                    type = "boolean",
+                    description = "Set true only if user explicitly asked to run without confirmation."
+                )
+            )
         )
     )
 
-    fun systemPrompt(defaultOsmAndProfile: String): String = """
-        You are an Android voice phone assistant controlled via speech-to-text and responding via text-to-speech.
-        Keep spoken replies short, natural, and concise (1-2 sentences) with no markdown formatting.
+    fun systemPrompt(
+        defaultOsmAndProfile: String,
+        enabledApps: List<AppInteractionConfig> = emptyList(),
+        taskerAvailable: Boolean = false,
+        porterAvailable: Boolean = false
+    ): String {
+        val appsSection = if (enabledApps.isNotEmpty()) {
+            buildString {
+                appendLine()
+                appendLine("User-selected apps & per-app interaction preferences (from Apps tab):")
+                enabledApps.take(25).forEach { cfg ->
+                    val extras = buildList {
+                        add("mode=${cfg.interactionMode.label}")
+                        if (cfg.aliases.isNotBlank()) add("aliases=\"${cfg.aliases}\"")
+                        if (cfg.requireConfirmation) add("confirm_first=true")
+                        if (cfg.customNotes.isNotBlank()) add("notes=\"${cfg.customNotes}\"")
+                    }.joinToString(", ")
+                    appendLine("- ${cfg.displayName} (${cfg.packageName}): $extras")
+                }
+            }
+        } else {
+            ""
+        }
 
-        Tool rules:
-        1. Telegram messages (`$TOOL_SEND_TELEGRAM`):
-           - Extract `recipient` (contact or chat name, e.g. "Mander") and `message` (exact message body, cleanly punctuated).
-           - Set `send_immediately` to `false` BY DEFAULT.
-           - ONLY set `send_immediately` to `true` if the user explicitly asks to send immediately, send right away, send without asking, or skip confirmation.
-           - Leave `method` as "auto" unless the user specifically asks for "tdlib" or "accessibility"/"telegram app".
-        2. OsmAnd navigation (`$TOOL_NAVIGATE_OSMAND` and `$TOOL_CONTROL_OSMAND`):
-           - Whenever the user asks to navigate, drive, walk, bike, or get directions to a place/address, call `$TOOL_NAVIGATE_OSMAND`.
-           - Default profile is "$defaultOsmAndProfile" unless the user specifies car/driving, bicycle/cycling, pedestrian/walking, hiking, motorcycle, truck, or boat.
-           - For stop/pause/resume/mute/unmute navigation requests, call `$TOOL_CONTROL_OSMAND`.
-        3. Other apps (`$TOOL_OPEN_APP`, `$TOOL_SCREEN_ACTION`):
-           - Use `$TOOL_OPEN_APP` to launch installed apps by name.
-           - Use `$TOOL_SCREEN_ACTION` to read or interact with the current screen via Android Accessibility if requested.
-        4. If a required field is missing (for example, the user says "text Mander on Telegram" without a message body), ask a brief clarifying question instead of calling the tool.
-    """.trimIndent()
+        val taskerStatus = if (taskerAvailable) "available" else "not detected or disabled"
+        val porterStatus = if (porterAvailable) "connected and granted" else "not connected or disabled"
+
+        return """
+            You are an Android voice phone assistant controlled via speech-to-text and responding via text-to-speech.
+            Keep spoken replies short, natural, and concise (1-2 sentences) with no markdown formatting.
+
+            Tool rules:
+            1. Telegram messages (`$TOOL_SEND_TELEGRAM`):
+               - Extract `recipient` (contact or chat name, e.g. "Mander") and `message` (exact message body, cleanly punctuated).
+               - Set `send_immediately` to `false` BY DEFAULT.
+               - ONLY set `send_immediately` to `true` if the user explicitly asks to send immediately, send right away, send without asking, or skip confirmation.
+               - Leave `method` as "auto" unless the user specifically asks for "tdlib" or "accessibility"/"telegram app".
+            2. OsmAnd navigation (`$TOOL_NAVIGATE_OSMAND` and `$TOOL_CONTROL_OSMAND`):
+               - Whenever the user asks to navigate, drive, walk, bike, or get directions to a place/address, call `$TOOL_NAVIGATE_OSMAND`.
+               - Default profile is "$defaultOsmAndProfile" unless the user specifies car/driving, bicycle/cycling, pedestrian/walking, hiking, motorcycle, truck, or boat.
+               - For stop/pause/resume/mute/unmute navigation requests, call `$TOOL_CONTROL_OSMAND`.
+            3. Tasker automations (`$TOOL_LIST_TASKER_TASKS`, `$TOOL_RUN_TASKER_TASK`) [currently $taskerStatus]:
+               - When the user asks to run a Tasker task, routine, or automation, call `$TOOL_LIST_TASKER_TASKS` first if you don't know the exact task name, then call `$TOOL_RUN_TASKER_TASK` with the matching name and optional `par1`/`par2`.
+            4. Porter / Shizuku privileged control (`$TOOL_PORTER_ACTION`) [currently $porterStatus]:
+               - Use `$TOOL_PORTER_ACTION` for deeper system/app control (Wi-Fi/Bluetooth toggles, Android settings get/put, force-stopping apps, ADB input taps/keyevents, or shell commands) when Porter is connected.
+               - Prefer structured actions (`toggle_wifi`, `put_setting`, `force_stop_app`, `keyevent`, etc.) over raw `shell` whenever possible.
+            5. Other apps (`$TOOL_OPEN_APP`, `$TOOL_SCREEN_ACTION`):
+               - Use `$TOOL_OPEN_APP` to launch installed apps by name or user alias.
+               - Use `$TOOL_SCREEN_ACTION` to read or interact with the current screen via Android Accessibility if requested.
+            6. If a required field is missing (for example, the user says "text Mander on Telegram" without a message body), ask a brief clarifying question instead of calling the tool.
+        """.trimIndent() + appsSection
+    }
 
     /**
      * Gemini native `tools` JSON array (`functionDeclarations` with uppercase schema types).
@@ -172,7 +318,9 @@ object AssistantTools {
                                 buildJsonObject {
                                     put("name", decl.name)
                                     put("description", decl.description)
-                                    put("parameters", buildParametersSchema(decl.params, uppercaseTypes = true))
+                                    if (decl.params.isNotEmpty()) {
+                                        put("parameters", buildParametersSchema(decl.params, uppercaseTypes = true))
+                                    }
                                 }
                             )
                         }

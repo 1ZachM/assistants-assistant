@@ -103,4 +103,54 @@ class ConfirmationPolicyTest {
             ConfirmationPolicy.parseConfirmationResponse("Change the message to see you soon")
         )
     }
+
+    @Test
+    fun porterMutatingActionsRequireConfirmationWhenEnabled() {
+        val forceStop = AiToolCall(
+            id = "call_p1",
+            name = AssistantTools.TOOL_PORTER_ACTION,
+            args = buildJsonObject {
+                put("action", "force_stop_app")
+                put("package_name", "com.spotify.music")
+            }
+        )
+        assertTrue(
+            ConfirmationPolicy.requiresConfirmation(
+                toolCall = forceStop,
+                originalUtterance = "Force stop Spotify",
+                porterRequireConfirmation = true
+            )
+        )
+        assertFalse(
+            ConfirmationPolicy.requiresConfirmation(
+                toolCall = forceStop,
+                originalUtterance = "Force stop Spotify immediately",
+                porterRequireConfirmation = true
+            )
+        )
+        assertFalse(
+            ConfirmationPolicy.requiresConfirmation(
+                toolCall = forceStop,
+                originalUtterance = "Force stop Spotify",
+                porterRequireConfirmation = false
+            )
+        )
+
+        val readOnly = AiToolCall(
+            id = "call_p2",
+            name = AssistantTools.TOOL_PORTER_ACTION,
+            args = buildJsonObject {
+                put("action", "get_setting")
+                put("namespace", "system")
+                put("setting_key", "screen_brightness")
+            }
+        )
+        assertFalse(
+            ConfirmationPolicy.requiresConfirmation(
+                toolCall = readOnly,
+                originalUtterance = "Check screen brightness",
+                porterRequireConfirmation = true
+            )
+        )
+    }
 }

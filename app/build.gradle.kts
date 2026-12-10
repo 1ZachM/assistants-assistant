@@ -13,8 +13,8 @@ android {
         applicationId = "com.assistant.gemini"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -95,6 +95,10 @@ dependencies {
     // TDLib prebuilt Android AAR + Kotlin Coroutines wrapper (all 4 ABIs)
     implementation("io.github.tdlib-android:core:0.1.1")
     implementation("io.github.tdlib-android:ktx:0.1.1")
+
+    // Porter SDK (ADB / root privileged control + Shizuku compatibility)
+    implementation("com.github.d4rken-org.porter-api:sdk-extras:0.9.1")
+    implementation("com.github.d4rken-org.porter-api:shizuku-compat:0.9.1")
 
     // Unit testing
     testImplementation("junit:junit:4.13.2")

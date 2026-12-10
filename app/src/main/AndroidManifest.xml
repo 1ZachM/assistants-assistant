@@ -5,6 +5,16 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Tasker external task execution permission -->
+    <uses-permission android:name="net.dinglisch.android.taskerm.PERMISSION_RUN_TASKS" />
+
+    <!-- Shizuku compatibility permission (used alongside Porter SDK) -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
     <queries>
         <!-- Speech recognition & TTS on Android 11+ -->
@@ -33,7 +43,15 @@
         <package android:name="org.telegram.messenger.web" />
         <package android:name="org.thunderdog.challegram" />
 
-        <!-- Launchable apps for open_app tool -->
+        <!-- Tasker packages -->
+        <package android:name="net.dinglisch.android.taskerm" />
+        <package android:name="net.dinglisch.android.tasker" />
+
+        <!-- Porter & Shizuku packages -->
+        <package android:name="eu.darken.porter" />
+        <package android:name="moe.shizuku.privileged.api" />
+
+        <!-- Launchable apps for Apps tab & open_app tool -->
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -48,6 +66,17 @@
         android:roundIcon="@drawable/ic_launcher_vector"
         android:supportsRtl="true"
         android:theme="@style/Theme.GeminiPhoneAssistant">
+
+        <meta-data
+            android:name="moe.shizuku.client.V3_SUPPORT"
+            android:value="true" />
+
+        <provider
+            android:name="eu.darken.porter.sdk.PorterShizukuApiProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
         <activity
             android:name=".MainActivity"
@@ -77,5 +106,20 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <service
+            android:name=".trigger.WakeWordForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- Allows Tasker or external automations to trigger voice listening or run a command -->
+        <receiver
+            android:name=".trigger.AssistantTriggerReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.assistant.gemini.ACTION_TRIGGER_VOICE" />
+                <action android:name="com.assistant.gemini.ACTION_RUN_COMMAND" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

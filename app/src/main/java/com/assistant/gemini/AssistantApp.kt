@@ -1,16 +1,23 @@
 package com.assistant.gemini
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import com.assistant.gemini.accessibility.TelegramAccessibilityAutomator
 import com.assistant.gemini.ai.AiRouterClient
 import com.assistant.gemini.ai.OpenRouterClient
+import com.assistant.gemini.apps.InstalledAppsRepository
 import com.assistant.gemini.assistant.AssistantOrchestrator
 import com.assistant.gemini.assistant.ToolExecutor
 import com.assistant.gemini.data.AppPreferences
 import com.assistant.gemini.gemini.GeminiClient
 import com.assistant.gemini.navigation.OsmAndController
+import com.assistant.gemini.porter.PorterController
+import com.assistant.gemini.tasker.TaskerController
 import com.assistant.gemini.telegram.TdLibTelegramManager
 import com.assistant.gemini.telegram.TelegramRouter
+import com.assistant.gemini.trigger.WakeWordForegroundService
 import com.assistant.gemini.update.UpdateChecker
 import com.assistant.gemini.voice.SpeechRecognizerManager
 import com.assistant.gemini.voice.TtsManager
@@ -29,6 +36,12 @@ class AssistantApp : Application() {
     lateinit var telegramRouter: TelegramRouter
         private set
     lateinit var osmAndController: OsmAndController
+        private set
+    lateinit var taskerController: TaskerController
+        private set
+    lateinit var porterController: PorterController
+        private set
+    lateinit var installedAppsRepository: InstalledAppsRepository
         private set
     lateinit var geminiClient: GeminiClient
         private set
@@ -52,16 +65,49 @@ class AssistantApp : Application() {
         telegramAutomator = TelegramAccessibilityAutomator(this)
         telegramRouter = TelegramRouter(preferences, tdLibManager, telegramAutomator)
         osmAndController = OsmAndController(this)
+        taskerController = TaskerController(this)
+        porterController = PorterController(this)
+        installedAppsRepository = InstalledAppsRepository(this, preferences)
         geminiClient = GeminiClient()
         openRouterClient = OpenRouterClient()
         aiRouterClient = AiRouterClient(preferences, geminiClient, openRouterClient)
-        toolExecutor = ToolExecutor(this, preferences, telegramRouter, osmAndController)
-        orchestrator = AssistantOrchestrator(preferences, aiRouterClient, toolExecutor, ttsManager)
+        toolExecutor = ToolExecutor(
+            context = this,
+            preferences = preferences,
+            telegramRouter = telegramRouter,
+            osmAndController = osmAndController,
+            taskerController = taskerController,
+            porterController = porterController,
+            installedAppsRepository = installedAppsRepository
+        )
+        orchestrator = AssistantOrchestrator(
+            preferences = preferences,
+            aiClient = aiRouterClient,
+            toolExecutor = toolExecutor,
+            ttsManager = ttsManager,
+            taskerController = taskerController,
+            porterController = porterController
+        )
         updateChecker = UpdateChecker()
 
         // Auto-start TDLib if user already saved Telegram API credentials
         if (preferences.telegramApiId > 0 && preferences.telegramApiHash.isNotBlank()) {
             tdLibManager.start(preferences.telegramApiId, preferences.telegramApiHash)
+        }
+
+        // Auto-start hands-free wake word listener if enabled and mic permission is already granted
+        syncWakeWordService()
+    }
+
+    fun syncWakeWordService() {
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (preferences.wakeWordEnabled && hasMic) {
+            runCatching { WakeWordForegroundService.start(this) }
+        } else {
+            runCatching { WakeWordForegroundService.stop(this) }
         }
     }
 

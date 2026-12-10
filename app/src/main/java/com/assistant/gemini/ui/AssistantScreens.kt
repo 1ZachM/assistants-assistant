@@ -28,7 +28,6 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AssistChip
@@ -40,6 +39,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -82,8 +82,14 @@ import com.assistant.gemini.assistant.ChatEntry
 import com.assistant.gemini.assistant.ChatRole
 import com.assistant.gemini.assistant.PendingAction
 import com.assistant.gemini.data.AppPreferences
+import com.assistant.gemini.data.ButtonTriggerType
 import com.assistant.gemini.data.TelegramDeliveryMode
+import com.assistant.gemini.gemini.AssistantTools
+import com.assistant.gemini.porter.PorterUiState
+import com.assistant.gemini.tasker.TaskerTaskInfo
 import com.assistant.gemini.telegram.TdAuthUiState
+import com.assistant.gemini.trigger.TriggerCoordinator
+import com.assistant.gemini.trigger.WakeWordForegroundService
 import com.assistant.gemini.update.UpdateCheckResult
 import kotlinx.coroutines.launch
 
@@ -96,7 +102,8 @@ fun AssistantRootScreen(
     onRequestMicPermissionOnly: () -> Unit,
     onRequestMicAndListen: () -> Unit,
     onStopListening: () -> Unit,
-    onRequestLocationPermission: () -> Unit
+    onRequestLocationPermission: () -> Unit,
+    onToggleWakeWord: (Boolean) -> Unit
 ) {
     var showSetupWizard by remember { mutableStateOf(!app.preferences.onboardingCompleted) }
 
@@ -125,6 +132,8 @@ fun AssistantRootScreen(
     val isSpeaking by app.ttsManager.isSpeaking.collectAsState()
     val tdAuthState by app.tdLibManager.authState.collectAsState()
     val isAccessibilityConnected by AssistantAccessibilityService.isConnected.collectAsState()
+    val wakeWordRunning by WakeWordForegroundService.isRunning.collectAsState()
+    val porterState by app.porterController.uiState.collectAsState()
 
     Scaffold(
         topBar = {
@@ -133,8 +142,8 @@ fun AssistantRootScreen(
                     Text(
                         text = when (selectedTab) {
                             0 -> "Assistant's Assistant"
-                            1 -> "Telegram Setup"
-                            else -> "Settings & Diagnostics"
+                            1 -> "Apps & Controls"
+                            else -> "Settings & Integrations"
                         },
                         fontWeight = FontWeight.SemiBold
                     )
@@ -165,8 +174,8 @@ fun AssistantRootScreen(
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.Email, contentDescription = "Telegram") },
-                    label = { Text("Telegram") }
+                    icon = { Icon(painterResource(R.drawable.ic_apps), contentDescription = "Apps") },
+                    label = { Text("Apps") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
@@ -194,6 +203,8 @@ fun AssistantRootScreen(
                     isSpeaking = isSpeaking,
                     tdReady = tdAuthState is TdAuthUiState.Ready,
                     accessibilityReady = isAccessibilityConnected,
+                    wakeWordRunning = wakeWordRunning,
+                    porterState = porterState,
                     onOpenSetupWizard = { showSetupWizard = true },
                     onMicClick = {
                         if (speechState.isListening) {
@@ -217,16 +228,20 @@ fun AssistantRootScreen(
                     }
                 )
 
-                1 -> TelegramSetupTab(
+                1 -> AppsTab(
                     app = app,
-                    authState = tdAuthState,
-                    isAccessibilityConnected = isAccessibilityConnected
+                    onOpenSettingsTab = { selectedTab = 2 }
                 )
 
                 2 -> SettingsTab(
                     app = app,
+                    tdAuthState = tdAuthState,
+                    isAccessibilityConnected = isAccessibilityConnected,
+                    wakeWordRunning = wakeWordRunning,
+                    porterState = porterState,
                     onOpenSetupWizard = { showSetupWizard = true },
-                    onRequestLocationPermission = onRequestLocationPermission
+                    onRequestLocationPermission = onRequestLocationPermission,
+                    onToggleWakeWord = onToggleWakeWord
                 )
             }
         }
@@ -245,6 +260,8 @@ private fun AssistantHomeTab(
     isSpeaking: Boolean,
     tdReady: Boolean,
     accessibilityReady: Boolean,
+    wakeWordRunning: Boolean,
+    porterState: PorterUiState,
     onOpenSetupWizard: () -> Unit,
     onMicClick: () -> Unit,
     onSendTypedCommand: (String) -> Unit,
@@ -274,12 +291,24 @@ private fun AssistantHomeTab(
                 ok = app.preferences.hasActiveAiKey()
             )
             StatusPill(
+                label = if (wakeWordRunning) "Wake: On" else "Wake: Off",
+                ok = wakeWordRunning
+            )
+            StatusPill(
                 label = "TDLib",
                 ok = tdReady
             )
             StatusPill(
                 label = "Accessibility",
                 ok = accessibilityReady
+            )
+            StatusPill(
+                label = "Tasker",
+                ok = app.preferences.taskerEnabled && app.taskerController.isInstalled()
+            )
+            StatusPill(
+                label = "Porter",
+                ok = app.preferences.porterEnabled && porterState.isReady
             )
             StatusPill(
                 label = "OsmAnd",
@@ -330,15 +359,21 @@ private fun AssistantHomeTab(
             )
             AssistChip(
                 onClick = {
-                    onSendTypedCommand("Text Mander on Telegram immediately: I'm outside now")
+                    onSendTypedCommand("List my Tasker tasks")
                 },
-                label = { Text("Example: Send Immediately") }
+                label = { Text("Example: Tasker Tasks") }
             )
             AssistChip(
                 onClick = {
                     onSendTypedCommand("Navigate to Central Park with OsmAnd")
                 },
                 label = { Text("Example: OsmAnd Navigate") }
+            )
+            AssistChip(
+                onClick = {
+                    onSendTypedCommand("Check my Porter shell identity")
+                },
+                label = { Text("Example: Porter Check") }
             )
         }
 
@@ -374,6 +409,11 @@ private fun AssistantHomeTab(
 
         // Pending confirmation card
         if (pendingAction != null) {
+            val confirmLabel = if (pendingAction.toolCall.name == AssistantTools.TOOL_SEND_TELEGRAM) {
+                "Confirm & Send"
+            } else {
+                "Confirm & Run"
+            }
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -400,7 +440,7 @@ private fun AssistantHomeTab(
                         ) {
                             Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Confirm & Send")
+                            Text(confirmLabel)
                         }
                         OutlinedButton(onClick = onCancelPending) {
                             Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -545,248 +585,30 @@ private fun StatusPill(label: String, ok: Boolean) {
 }
 
 @Composable
-private fun TelegramSetupTab(
+private fun SettingsTab(
     app: AssistantApp,
-    authState: TdAuthUiState,
-    isAccessibilityConnected: Boolean
+    tdAuthState: TdAuthUiState,
+    isAccessibilityConnected: Boolean,
+    wakeWordRunning: Boolean,
+    porterState: PorterUiState,
+    onOpenSetupWizard: () -> Unit,
+    onRequestLocationPermission: () -> Unit,
+    onToggleWakeWord: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tdError by app.tdLibManager.lastError.collectAsState()
+    val wakeStatus by WakeWordForegroundService.lastStatus.collectAsState()
 
-    var selectedMode by remember { mutableStateOf(app.preferences.telegramMode) }
-    var apiIdText by remember {
-        mutableStateOf(app.preferences.telegramApiId.takeIf { it > 0 }?.toString().orEmpty())
+    // Trigger preferences
+    var buttonTrigger by remember { mutableStateOf(app.preferences.buttonTriggerType) }
+    var wakeWordEnabled by remember(wakeWordRunning) {
+        mutableStateOf(app.preferences.wakeWordEnabled || wakeWordRunning)
     }
-    var apiHashText by remember { mutableStateOf(app.preferences.telegramApiHash) }
-    var phoneText by remember { mutableStateOf("") }
-    var codeText by remember { mutableStateOf("") }
-    var passwordText by remember { mutableStateOf("") }
-    var statusNotice by remember { mutableStateOf<String?>(null) }
+    var wakePhrases by remember { mutableStateOf(app.preferences.wakePhrasesRaw) }
+    var hapticTrigger by remember { mutableStateOf(app.preferences.triggerHapticFeedback) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        // Delivery Mode Card
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Telegram Delivery Mode", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                TelegramDeliveryMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = selectedMode == mode,
-                        onClick = {
-                            selectedMode = mode
-                            app.preferences.telegramMode = mode
-                        },
-                        label = { Text(mode.label) }
-                    )
-                }
-                Text(
-                    text = selectedMode.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        // Option A: TDLib Card
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Option A: TDLib (Direct API)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    StatusPill(
-                        label = when (authState) {
-                            is TdAuthUiState.Ready -> authState.userDisplayName
-                            is TdAuthUiState.WaitPhoneNumber -> "Enter Phone"
-                            is TdAuthUiState.WaitCode -> "Enter Code"
-                            is TdAuthUiState.WaitPassword -> "2FA Needed"
-                            is TdAuthUiState.Starting -> "Starting"
-                            else -> "Offline"
-                        },
-                        ok = authState is TdAuthUiState.Ready
-                    )
-                }
-
-                Text(
-                    "Instant sending even when locked. Create free API credentials at my.telegram.org.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                OutlinedButton(onClick = { openUrl(context, "https://my.telegram.org") }) {
-                    Text("Open my.telegram.org")
-                }
-
-                OutlinedTextField(
-                    value = apiIdText,
-                    onValueChange = { apiIdText = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("Telegram api_id") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = apiHashText,
-                    onValueChange = { apiHashText = it },
-                    label = { Text("Telegram api_hash") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Button(
-                    onClick = {
-                        val id = apiIdText.toIntOrNull() ?: 0
-                        if (id <= 0 || apiHashText.isBlank()) {
-                            statusNotice = "Enter a valid numeric api_id and non-empty api_hash."
-                        } else {
-                            app.preferences.telegramApiId = id
-                            app.preferences.telegramApiHash = apiHashText.trim()
-                            app.tdLibManager.start(id, apiHashText.trim())
-                            statusNotice = "Starting TDLib client..."
-                        }
-                    }
-                ) {
-                    Text("Save & Connect TDLib")
-                }
-
-                when (authState) {
-                    is TdAuthUiState.WaitPhoneNumber -> {
-                        OutlinedTextField(
-                            value = phoneText,
-                            onValueChange = { phoneText = it },
-                            label = { Text("Phone number (e.g. +15551234567)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(onClick = {
-                            scope.launch {
-                                val res = app.tdLibManager.submitPhoneNumber(phoneText)
-                                statusNotice = if (res.isSuccess) "Code sent to Telegram!" else res.exceptionOrNull()?.message
-                            }
-                        }) { Text("Send Login Code") }
-                    }
-
-                    is TdAuthUiState.WaitCode -> {
-                        OutlinedTextField(
-                            value = codeText,
-                            onValueChange = { codeText = it },
-                            label = { Text("Telegram verification code") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(onClick = {
-                            scope.launch {
-                                val res = app.tdLibManager.submitVerificationCode(codeText)
-                                statusNotice = if (res.isSuccess) "Verifying code..." else res.exceptionOrNull()?.message
-                            }
-                        }) { Text("Verify Code") }
-                    }
-
-                    is TdAuthUiState.WaitPassword -> {
-                        OutlinedTextField(
-                            value = passwordText,
-                            onValueChange = { passwordText = it },
-                            label = {
-                                Text(
-                                    if (authState.passwordHint.isNotBlank()) {
-                                        "2FA Password (hint: ${authState.passwordHint})"
-                                    } else {
-                                        "2FA Password"
-                                    }
-                                )
-                            },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(onClick = {
-                            scope.launch {
-                                val res = app.tdLibManager.submitPassword(passwordText)
-                                statusNotice = if (res.isSuccess) "Checking password..." else res.exceptionOrNull()?.message
-                            }
-                        }) { Text("Submit 2FA Password") }
-                    }
-
-                    is TdAuthUiState.Ready -> {
-                        OutlinedButton(onClick = {
-                            scope.launch {
-                                app.tdLibManager.logOut()
-                                statusNotice = "Logged out of TDLib."
-                            }
-                        }) { Text("Log Out of TDLib") }
-                    }
-
-                    else -> Unit
-                }
-
-                val err = tdError ?: statusNotice
-                if (!err.isNullOrBlank()) {
-                    Text(
-                        text = err,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (tdError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-        }
-
-        // Option B: Accessibility Card
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Option B: Accessibility Automation", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    StatusPill(
-                        label = if (isAccessibilityConnected) "Enabled" else "Disabled",
-                        ok = isAccessibilityConnected
-                    )
-                }
-                val telegramPkg = app.telegramAutomator.findInstalledTelegramPackage()
-                Text(
-                    text = if (telegramPkg != null) {
-                        "Detected Telegram: $telegramPkg.\n" +
-                            "Android 13+ sideloaded apps: first tap 'Open App Info' → ⋮ menu → 'Allow restricted settings', then enable 'Assistant's Assistant UI Control' in Accessibility Settings."
-                    } else {
-                        "Official Telegram app not detected. Install Telegram or use TDLib above."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { openAppInfoSettings(context) }) {
-                        Text("1. App Info")
-                    }
-                    Button(onClick = { openAccessibilitySettings(context) }) {
-                        Text("2. Accessibility Settings")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsTab(
-    app: AssistantApp,
-    onOpenSetupWizard: () -> Unit,
-    onRequestLocationPermission: () -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
+    // AI provider preferences
     var selectedProvider by remember { mutableStateOf(app.preferences.aiProvider) }
     var geminiApiKey by remember { mutableStateOf(app.preferences.geminiApiKey) }
     var selectedGeminiModel by remember { mutableStateOf(app.preferences.geminiModel) }
@@ -794,6 +616,27 @@ private fun SettingsTab(
     var openRouterModel by remember { mutableStateOf(app.preferences.openRouterModel) }
     var showKey by remember { mutableStateOf(false) }
 
+    // Telegram preferences (moved from former Telegram bottom tab)
+    var selectedTelegramMode by remember { mutableStateOf(app.preferences.telegramMode) }
+    var tdApiIdText by remember {
+        mutableStateOf(app.preferences.telegramApiId.takeIf { it > 0 }?.toString().orEmpty())
+    }
+    var tdApiHashText by remember { mutableStateOf(app.preferences.telegramApiHash) }
+    var phoneText by remember { mutableStateOf("") }
+    var codeText by remember { mutableStateOf("") }
+    var passwordText by remember { mutableStateOf("") }
+    var telegramNotice by remember { mutableStateOf<String?>(null) }
+
+    // Tasker & Porter preferences
+    var taskerEnabled by remember { mutableStateOf(app.preferences.taskerEnabled) }
+    var discoveredTaskerTasks by remember { mutableStateOf<List<TaskerTaskInfo>>(emptyList()) }
+    var taskerNotice by remember { mutableStateOf<String?>(null) }
+
+    var porterEnabled by remember { mutableStateOf(app.preferences.porterEnabled) }
+    var porterConfirm by remember { mutableStateOf(app.preferences.porterRequireConfirmation) }
+    var porterNotice by remember { mutableStateOf<String?>(null) }
+
+    // OsmAnd & Voice preferences
     var selectedProfile by remember { mutableStateOf(app.preferences.osmandDefaultProfile) }
     var speakResponses by remember { mutableStateOf(app.preferences.speakResponses) }
     var autoListenConfirm by remember { mutableStateOf(app.preferences.autoListenForConfirmation) }
@@ -808,12 +651,12 @@ private fun SettingsTab(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Setup Guide & Prerequisites Card
+        // 1. Setup Guide Card
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Prerequisite Setup Guide", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Need step-by-step instructions for permissions, Gemini/OpenRouter keys, Telegram TDLib, Android 13+ Restricted Settings, or OsmAnd?",
+                    "Step-by-step instructions for permissions, Gemini/OpenRouter keys, Telegram TDLib, Accessibility, and OsmAnd.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -823,7 +666,133 @@ private fun SettingsTab(
             }
         }
 
-        // AI Provider Card (Gemini OR OpenRouter)
+        // 2. Triggers: Hardware Button & Customizable Voice Wake Phrase
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Triggers (Button & Voice)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    StatusPill(
+                        label = if (wakeWordRunning) "Wake On" else buttonTrigger.label,
+                        ok = wakeWordRunning || buttonTrigger != ButtonTriggerType.NONE
+                    )
+                }
+
+                Text("Hardware Button Trigger", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ButtonTriggerType.entries.forEach { type ->
+                        FilterChip(
+                            selected = buttonTrigger == type,
+                            onClick = {
+                                buttonTrigger = type
+                                app.preferences.buttonTriggerType = type
+                            },
+                            label = { Text(type.label) }
+                        )
+                    }
+                }
+                Text(
+                    text = buildString {
+                        append(buttonTrigger.description)
+                        if (buttonTrigger != ButtonTriggerType.NONE) {
+                            append(
+                                if (isAccessibilityConnected) {
+                                    " Active globally across all apps via Accessibility Service."
+                                } else {
+                                    " Currently active in-app; enable Accessibility Service below for system-wide triggering from any screen."
+                                }
+                            )
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.background)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Hands-Free Voice Wake Phrase", fontWeight = FontWeight.Medium)
+                        Text(
+                            text = if (wakeWordRunning) wakeStatus else "Listen continuously for your custom phrase (e.g. \"okay Friday\").",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = wakeWordEnabled,
+                        onCheckedChange = { checked ->
+                            wakeWordEnabled = checked
+                            onToggleWakeWord(checked)
+                        }
+                    )
+                }
+
+                OutlinedTextField(
+                    value = wakePhrases,
+                    onValueChange = {
+                        wakePhrases = it
+                        app.preferences.wakePhrasesRaw = it
+                    },
+                    label = { Text("Custom Wake Phrases (comma-separated)") },
+                    placeholder = { Text("okay friday, hey friday") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text("Quick Phrase Presets", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AppPreferences.WAKE_PHRASE_PRESETS.forEach { preset ->
+                        FilterChip(
+                            selected = wakePhrases.equals(preset, ignoreCase = true),
+                            onClick = {
+                                wakePhrases = preset
+                                app.preferences.wakePhrasesRaw = preset
+                                if (wakeWordRunning) {
+                                    app.syncWakeWordService()
+                                }
+                            },
+                            label = { Text(preset.substringBefore(",")) }
+                        )
+                    }
+                }
+                Text(
+                    text = "Tip: Say your phrase alone (\"okay Friday\") to open the mic, or chain a command directly (\"okay Friday navigate to home\").",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Vibrate on Trigger", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = hapticTrigger,
+                        onCheckedChange = {
+                            hapticTrigger = it
+                            app.preferences.triggerHapticFeedback = it
+                        }
+                    )
+                }
+            }
+        }
+
+        // 3. AI Provider Card (Gemini 3.5+/4 OR OpenRouter)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("AI Provider & Model", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -867,7 +836,7 @@ private fun SettingsTab(
                     OutlinedButton(onClick = { openUrl(context, "https://aistudio.google.com/apikey") }) {
                         Text("Get Gemini API Key")
                     }
-                    Text("Gemini Model", style = MaterialTheme.typography.labelLarge)
+                    Text("Gemini Model Presets", style = MaterialTheme.typography.labelLarge)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -883,6 +852,16 @@ private fun SettingsTab(
                             )
                         }
                     }
+                    OutlinedTextField(
+                        value = selectedGeminiModel,
+                        onValueChange = {
+                            selectedGeminiModel = it
+                            app.preferences.geminiModel = it
+                        },
+                        label = { Text("Custom Gemini Model ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 } else {
                     OutlinedTextField(
                         value = openRouterApiKey,
@@ -933,7 +912,432 @@ private fun SettingsTab(
             }
         }
 
-        // OsmAnd Settings
+        // 4. Porter (ADB / Shizuku Privileged Control)
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Porter (ADB / Shizuku Control)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    StatusPill(
+                        label = porterState.statusLabel,
+                        ok = porterState.isReady
+                    )
+                }
+                Text(
+                    text = porterState.detailMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Enable Porter AI Tool", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = porterEnabled,
+                        onCheckedChange = {
+                            porterEnabled = it
+                            app.preferences.porterEnabled = it
+                        }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Confirm Privileged Commands", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Ask Yes/No before mutating settings, force-stopping apps, or running shell commands.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = porterConfirm,
+                        onCheckedChange = {
+                            porterConfirm = it
+                            app.preferences.porterRequireConfirmation = it
+                        }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (porterState.isConnected && !porterState.isGranted) {
+                        Button(onClick = {
+                            scope.launch {
+                                porterNotice = app.porterController.requestPermission()
+                            }
+                        }) {
+                            Text("Grant Porter Access")
+                        }
+                    }
+                    OutlinedButton(onClick = { app.porterController.openPorterOrSetupPage() }) {
+                        Text(if (porterState.isInstalled) "Open ${porterState.backendLabel}" else "Get Porter")
+                    }
+                    if (porterState.isReady) {
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                val res = app.porterController.execShell("id")
+                                porterNotice = res.summary
+                            }
+                        }) {
+                            Text("Test Shell")
+                        }
+                        if (!isAccessibilityConnected) {
+                            Button(onClick = {
+                                scope.launch {
+                                    val res = app.porterController.enableSelfAccessibility()
+                                    porterNotice = if (res.success) {
+                                        "Enabled Accessibility Service via Porter!"
+                                    } else {
+                                        res.summary
+                                    }
+                                }
+                            }) {
+                                Text("Enable Accessibility")
+                            }
+                        }
+                    }
+                }
+
+                if (!porterNotice.isNullOrBlank()) {
+                    Text(
+                        text = porterNotice!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
+        // 5. Tasker Integration Card
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val taskerInstalled = app.taskerController.isInstalled()
+                val taskerPermGranted = app.taskerController.hasRunTasksPermission()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Tasker Integration", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    StatusPill(
+                        label = when {
+                            !taskerInstalled -> "Not Installed"
+                            taskerPermGranted -> "Ready"
+                            else -> "Needs Perm"
+                        },
+                        ok = taskerInstalled && taskerPermGranted
+                    )
+                }
+
+                Text(
+                    text = "Lets the AI list and run your Tasker tasks (with %par1/%par2). Make sure 'Allow External Access' is checked in Tasker → Preferences → Misc.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Enable Tasker AI Tools", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = taskerEnabled,
+                        onCheckedChange = {
+                            taskerEnabled = it
+                            app.preferences.taskerEnabled = it
+                        }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        enabled = taskerInstalled,
+                        onClick = {
+                            val listRes = app.taskerController.listTasks()
+                            discoveredTaskerTasks = listRes.tasks
+                            taskerNotice = listRes.message
+                        }
+                    ) {
+                        Text("Load Tasker Tasks")
+                    }
+                    OutlinedButton(
+                        enabled = taskerInstalled,
+                        onClick = { app.taskerController.openTasker() }
+                    ) {
+                        Text("Open Tasker")
+                    }
+                }
+
+                if (discoveredTaskerTasks.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Available Tasks (tap to test):",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            discoveredTaskerTasks.take(20).forEach { task ->
+                                AssistChip(
+                                    onClick = {
+                                        val runRes = app.taskerController.runTask(task.name)
+                                        taskerNotice = runRes.message
+                                    },
+                                    label = {
+                                        val label = if (task.projectName.isNotBlank()) {
+                                            "${task.name} (${task.projectName})"
+                                        } else {
+                                            task.name
+                                        }
+                                        Text(label)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Trigger this app FROM Tasker (Send Intent → Broadcast):\n" +
+                        "• Voice mic: ${TriggerCoordinator.ACTION_TRIGGER_VOICE}\n" +
+                        "• Run text command: ${TriggerCoordinator.ACTION_RUN_COMMAND} (Extra: command:<text>)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (!taskerNotice.isNullOrBlank()) {
+                    Text(
+                        text = taskerNotice!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
+        // 6. Telegram & Accessibility Configuration (Moved from removed Telegram bottom tab)
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Telegram & Accessibility", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    StatusPill(
+                        label = when (tdAuthState) {
+                            is TdAuthUiState.Ready -> tdAuthState.userDisplayName
+                            is TdAuthUiState.WaitPhoneNumber -> "Enter Phone"
+                            is TdAuthUiState.WaitCode -> "Enter Code"
+                            is TdAuthUiState.WaitPassword -> "2FA Needed"
+                            is TdAuthUiState.Starting -> "Starting"
+                            else -> if (isAccessibilityConnected) "Accessibility" else "Offline"
+                        },
+                        ok = tdAuthState is TdAuthUiState.Ready || isAccessibilityConnected
+                    )
+                }
+
+                Text("Telegram Delivery Mode", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TelegramDeliveryMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = selectedTelegramMode == mode,
+                            onClick = {
+                                selectedTelegramMode = mode
+                                app.preferences.telegramMode = mode
+                            },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+                Text(
+                    text = selectedTelegramMode.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.background)
+
+                Text("Option A: TDLib (Direct Telegram API)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Instant sending even when locked. Create free API credentials at my.telegram.org.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(onClick = { openUrl(context, "https://my.telegram.org") }) {
+                    Text("Open my.telegram.org")
+                }
+
+                OutlinedTextField(
+                    value = tdApiIdText,
+                    onValueChange = { tdApiIdText = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Telegram api_id") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = tdApiHashText,
+                    onValueChange = { tdApiHashText = it },
+                    label = { Text("Telegram api_hash") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        val id = tdApiIdText.toIntOrNull() ?: 0
+                        if (id <= 0 || tdApiHashText.isBlank()) {
+                            telegramNotice = "Enter a valid numeric api_id and non-empty api_hash."
+                        } else {
+                            app.preferences.telegramApiId = id
+                            app.preferences.telegramApiHash = tdApiHashText.trim()
+                            app.tdLibManager.start(id, tdApiHashText.trim())
+                            telegramNotice = "Starting TDLib client..."
+                        }
+                    }
+                ) {
+                    Text("Save & Connect TDLib")
+                }
+
+                when (tdAuthState) {
+                    is TdAuthUiState.WaitPhoneNumber -> {
+                        OutlinedTextField(
+                            value = phoneText,
+                            onValueChange = { phoneText = it },
+                            label = { Text("Phone number (e.g. +15551234567)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(onClick = {
+                            scope.launch {
+                                val res = app.tdLibManager.submitPhoneNumber(phoneText)
+                                telegramNotice = if (res.isSuccess) "Code sent to Telegram!" else res.exceptionOrNull()?.message
+                            }
+                        }) { Text("Send Login Code") }
+                    }
+
+                    is TdAuthUiState.WaitCode -> {
+                        OutlinedTextField(
+                            value = codeText,
+                            onValueChange = { codeText = it },
+                            label = { Text("Telegram verification code") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(onClick = {
+                            scope.launch {
+                                val res = app.tdLibManager.submitVerificationCode(codeText)
+                                telegramNotice = if (res.isSuccess) "Verifying code..." else res.exceptionOrNull()?.message
+                            }
+                        }) { Text("Verify Code") }
+                    }
+
+                    is TdAuthUiState.WaitPassword -> {
+                        OutlinedTextField(
+                            value = passwordText,
+                            onValueChange = { passwordText = it },
+                            label = {
+                                Text(
+                                    if (tdAuthState.passwordHint.isNotBlank()) {
+                                        "2FA Password (hint: ${tdAuthState.passwordHint})"
+                                    } else {
+                                        "2FA Password"
+                                    }
+                                )
+                            },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(onClick = {
+                            scope.launch {
+                                val res = app.tdLibManager.submitPassword(passwordText)
+                                telegramNotice = if (res.isSuccess) "Checking password..." else res.exceptionOrNull()?.message
+                            }
+                        }) { Text("Submit 2FA Password") }
+                    }
+
+                    is TdAuthUiState.Ready -> {
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                app.tdLibManager.logOut()
+                                telegramNotice = "Logged out of TDLib."
+                            }
+                        }) { Text("Log Out of TDLib") }
+                    }
+
+                    else -> Unit
+                }
+
+                val err = tdError ?: telegramNotice
+                if (!err.isNullOrBlank()) {
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (tdError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.background)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Option B: Accessibility Service", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    StatusPill(
+                        label = if (isAccessibilityConnected) "Enabled" else "Disabled",
+                        ok = isAccessibilityConnected
+                    )
+                }
+                val telegramPkg = app.telegramAutomator.findInstalledTelegramPackage()
+                Text(
+                    text = buildString {
+                        if (telegramPkg != null) {
+                            append("Detected Telegram: $telegramPkg. ")
+                        }
+                        append("Powers global hardware button triggers, Telegram UI fallback, and cross-app screen actions. ")
+                        append("Android 13+ sideloaded apps: tap '1. App Info' → ⋮ → 'Allow restricted settings', then enable in Accessibility.")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { openAppInfoSettings(context) }) {
+                        Text("1. App Info")
+                    }
+                    Button(onClick = { openAccessibilitySettings(context) }) {
+                        Text("2. Accessibility")
+                    }
+                }
+            }
+        }
+
+        // 7. OsmAnd Settings
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val osmandPkg = app.osmAndController.findInstalledPackage()
@@ -987,7 +1391,7 @@ private fun SettingsTab(
             }
         }
 
-        // Voice Preferences
+        // 8. Voice Preferences
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Voice & Confirmation", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -1022,7 +1426,7 @@ private fun SettingsTab(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Auto-Listen for Yes/No Confirmation")
                         Text(
-                            "Automatically reopen the mic after asking to confirm a Telegram message.",
+                            "Automatically reopen the mic after asking to confirm a Telegram or Porter action.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1049,7 +1453,7 @@ private fun SettingsTab(
             }
         }
 
-        // App Updates via GitHub Releases
+        // 9. App Updates via GitHub Releases
         var githubRepo by remember { mutableStateOf(app.preferences.githubRepo) }
         var isCheckingUpdate by remember { mutableStateOf(false) }
         var updateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
