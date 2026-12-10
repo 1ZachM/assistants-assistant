@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Assistant\'s Assistant</string>
+    <string name="accessibility_service_label">Assistant\'s Assistant UI Control</string>
+    <string name="accessibility_service_description">Allows Assistant\'s Assistant to open chats, type messages in Telegram, and perform voice-requested UI actions across apps.</string>
+</resources>

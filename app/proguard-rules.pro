@@ -1,0 +1,4 @@
+-keep class org.drinkless.tdlib.** { *; }
+-keep class io.github.tdlibandroid.** { *; }
+-keep class com.assistant.gemini.gemini.** { *; }
+-keep class com.assistant.gemini.ai.** { *; }
