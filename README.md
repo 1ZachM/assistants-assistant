@@ -46,3 +46,10 @@ An Android Kotlin + Jetpack Compose voice assistant powered by **Android Speech-
 ./gradlew testDebugUnitTest assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+## License
+
+Copyright (C) 2026 1ZachM
+
+This program is free software: you can redistribute it and/or modify it under the terms of the **GNU General Public License v3.0** as published by the Free Software Foundation. See the [LICENSE](LICENSE) file for the full license text.
+
