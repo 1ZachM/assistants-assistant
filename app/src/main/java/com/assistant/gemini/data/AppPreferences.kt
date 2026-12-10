@@ -186,7 +186,7 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_TRIGGER_HAPTIC, true)
         set(value) = prefs.edit().putBoolean(KEY_TRIGGER_HAPTIC, value).apply()
 
-    // --- Tasker & Porter ---
+    // --- Tasker & Porter & Per-Integration Auto-Run (No Confirmation) ---
 
     var taskerEnabled: Boolean
         get() = prefs.getBoolean(KEY_TASKER_ENABLED, true)
@@ -196,9 +196,53 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_PORTER_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_PORTER_ENABLED, value).apply()
 
+    /**
+     * Default false (auto-run enabled) in v1.4+ so Porter commands don't require constant
+     * confirmation unless the user unchecks "Auto-run without confirmation".
+     */
     var porterRequireConfirmation: Boolean
-        get() = prefs.getBoolean(KEY_PORTER_CONFIRM, true)
+        get() = prefs.getBoolean(KEY_PORTER_CONFIRM, false)
         set(value) = prefs.edit().putBoolean(KEY_PORTER_CONFIRM, value).apply()
+
+    var porterAutoRunWithoutConfirmation: Boolean
+        get() = !porterRequireConfirmation
+        set(value) {
+            porterRequireConfirmation = !value
+        }
+
+    var taskerAutoRunWithoutConfirmation: Boolean
+        get() = prefs.getBoolean(KEY_TASKER_AUTO_RUN, true)
+        set(value) = prefs.edit().putBoolean(KEY_TASKER_AUTO_RUN, value).apply()
+
+    var telegramAutoRunWithoutConfirmation: Boolean
+        get() = prefs.getBoolean(KEY_TELEGRAM_AUTO_RUN, false)
+        set(value) = prefs.edit().putBoolean(KEY_TELEGRAM_AUTO_RUN, value).apply()
+
+    var osmandAutoRunWithoutConfirmation: Boolean
+        get() = prefs.getBoolean(KEY_OSMAND_AUTO_RUN, true)
+        set(value) = prefs.edit().putBoolean(KEY_OSMAND_AUTO_RUN, value).apply()
+
+    fun isAutoRunAllowedForPackage(packageName: String?): Boolean {
+        if (packageName.isNullOrBlank()) return true
+        val cfg = getAppConfig(packageName)
+        return when (packageName) {
+            "org.telegram.messenger",
+            "org.telegram.messenger.web",
+            "org.thunderdog.challegram" -> telegramAutoRunWithoutConfirmation
+
+            "net.osmand.plus",
+            "net.osmand",
+            "net.osmand.dev" -> osmandAutoRunWithoutConfirmation
+
+            "net.dinglisch.android.taskerm",
+            "net.dinglisch.android.tasker" -> taskerAutoRunWithoutConfirmation
+
+            "eu.darken.porter",
+            "moe.shizuku.privileged.api" -> porterAutoRunWithoutConfirmation
+
+            else -> !(cfg?.requireConfirmation ?: false)
+        }
+    }
 
     // --- Per-App Selection & Direct Interaction Settings ---
 
@@ -295,7 +339,10 @@ class AppPreferences(context: Context) {
         private const val KEY_TRIGGER_HAPTIC = "trigger_haptic"
         private const val KEY_TASKER_ENABLED = "tasker_enabled"
         private const val KEY_PORTER_ENABLED = "porter_enabled"
-        private const val KEY_PORTER_CONFIRM = "porter_confirm"
+        private const val KEY_PORTER_CONFIRM = "porter_confirm_v2"
+        private const val KEY_TASKER_AUTO_RUN = "tasker_auto_run"
+        private const val KEY_TELEGRAM_AUTO_RUN = "telegram_auto_run"
+        private const val KEY_OSMAND_AUTO_RUN = "osmand_auto_run"
         private const val KEY_APP_CONFIGS_JSON = "app_configs_json"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_OLED_BLACK_ENABLED = "oled_black_enabled"

@@ -57,7 +57,23 @@ class MainActivity : ComponentActivity() {
     private val locationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        hasLocationPermission.value = results.values.any { it }
+        val granted = results.values.any { it }
+        hasLocationPermission.value = granted
+        com.assistant.gemini.diagnostics.AppLogger.info(
+            "Location",
+            "Location permission prompt result: granted=$granted"
+        )
+        if (!granted) {
+            val canAskAgain = shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_COARSE_LOCATION) ||
+                shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)
+            if (!canAskAgain) {
+                com.assistant.gemini.diagnostics.AppLogger.info(
+                    "Location",
+                    "Location permanently denied; opening App Info Settings."
+                )
+                com.assistant.gemini.ui.openAppInfoSettings(this)
+            }
+        }
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -94,12 +110,18 @@ class MainActivity : ComponentActivity() {
                         handleTurnOutcome(outcome)
                     },
                     onRequestLocationPermission = {
-                        locationPermissionLauncher.launch(
-                            arrayOf(
-                                Manifest.permission.ACCESS_COARSE_LOCATION,
-                                Manifest.permission.ACCESS_FINE_LOCATION
+                        refreshPermissionStates()
+                        if (hasLocationPermission.value) {
+                            com.assistant.gemini.diagnostics.AppLogger.info("Location", "GPS Bias permission already granted.")
+                        } else {
+                            com.assistant.gemini.diagnostics.AppLogger.info("Location", "Requesting GPS Bias location permission.")
+                            locationPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    Manifest.permission.ACCESS_FINE_LOCATION
+                                )
                             )
-                        )
+                        }
                     },
                     onToggleWakeWord = { enabled ->
                         handleWakeWordToggle(enabled)

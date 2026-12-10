@@ -51,8 +51,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.assistant.gemini.AssistantApp
 import com.assistant.gemini.accessibility.AssistantAccessibilityService
@@ -86,7 +84,6 @@ fun SetupWizardScreen(
     var geminiModel by remember { mutableStateOf(app.preferences.geminiModel) }
     var openRouterApiKey by remember { mutableStateOf(app.preferences.openRouterApiKey) }
     var openRouterModel by remember { mutableStateOf(app.preferences.openRouterModel) }
-    var showApiKey by remember { mutableStateOf(false) }
 
     var tdApiIdText by remember {
         mutableStateOf(app.preferences.telegramApiId.takeIf { it > 0 }?.toString().orEmpty())
@@ -267,20 +264,13 @@ fun SetupWizardScreen(
                                 ) {
                                     Text("Open Google AI Studio")
                                 }
-                                OutlinedTextField(
+                                SecretTextField(
                                     value = geminiApiKey,
                                     onValueChange = {
                                         geminiApiKey = it
                                         app.preferences.geminiApiKey = it
                                     },
-                                    label = { Text("Gemini API Key") },
-                                    singleLine = true,
-                                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                                    trailingIcon = {
-                                        TextButton(onClick = { showApiKey = !showApiKey }) {
-                                            Text(if (showApiKey) "Hide" else "Show")
-                                        }
-                                    },
+                                    label = "Gemini API Key",
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Text("Model Presets", style = MaterialTheme.typography.labelMedium)
@@ -326,20 +316,13 @@ fun SetupWizardScreen(
                                 ) {
                                     Text("Open OpenRouter Keys")
                                 }
-                                OutlinedTextField(
+                                SecretTextField(
                                     value = openRouterApiKey,
                                     onValueChange = {
                                         openRouterApiKey = it
                                         app.preferences.openRouterApiKey = it
                                     },
-                                    label = { Text("OpenRouter API Key (sk-or-...)") },
-                                    singleLine = true,
-                                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                                    trailingIcon = {
-                                        TextButton(onClick = { showApiKey = !showApiKey }) {
-                                            Text(if (showApiKey) "Hide" else "Show")
-                                        }
-                                    },
+                                    label = "OpenRouter API Key (sk-or-...)",
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Text("Preset Models", style = MaterialTheme.typography.labelMedium)
@@ -413,11 +396,10 @@ fun SetupWizardScreen(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            OutlinedTextField(
+                            SecretTextField(
                                 value = tdApiHashText,
                                 onValueChange = { tdApiHashText = it },
-                                label = { Text("Telegram api_hash") },
-                                singleLine = true,
+                                label = "Telegram api_hash",
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Button(
@@ -455,12 +437,11 @@ fun SetupWizardScreen(
                                 }
 
                                 is TdAuthUiState.WaitCode -> {
-                                    OutlinedTextField(
+                                    SecretTextField(
                                         value = codeText,
                                         onValueChange = { codeText = it },
-                                        label = { Text("Verification code") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        singleLine = true,
+                                        label = "Verification code",
+                                        keyboardType = KeyboardType.NumberPassword,
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                     Button(onClick = {
@@ -472,12 +453,10 @@ fun SetupWizardScreen(
                                 }
 
                                 is TdAuthUiState.WaitPassword -> {
-                                    OutlinedTextField(
+                                    SecretTextField(
                                         value = passwordText,
                                         onValueChange = { passwordText = it },
-                                        label = { Text("2FA Password ${if (auth.passwordHint.isNotBlank()) "(${auth.passwordHint})" else ""}") },
-                                        visualTransformation = PasswordVisualTransformation(),
-                                        singleLine = true,
+                                        label = "2FA Password ${if (auth.passwordHint.isNotBlank()) "(${auth.passwordHint})" else ""}",
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                     Button(onClick = {

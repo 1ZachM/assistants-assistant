@@ -19,6 +19,19 @@ data class PendingAction(
     val confirmationPrompt: String
 )
 
+/**
+ * Per-app / per-integration "Auto-run without confirmation" settings.
+ * When `true`, the corresponding tool executes immediately without asking Yes/No.
+ * When `false` (unchecked), the assistant asks for confirmation unless the user says "immediately".
+ */
+data class ConfirmationOptions(
+    val telegramAutoRun: Boolean = false,
+    val porterAutoRun: Boolean = true,
+    val taskerAutoRun: Boolean = true,
+    val osmandAutoRun: Boolean = true,
+    val targetAppAutoRun: Boolean = true
+)
+
 object ConfirmationPolicy {
 
     private val IMMEDIATE_REGEX = Regex(
@@ -44,26 +57,56 @@ object ConfirmationPolicy {
         toolCall: AiToolCall,
         originalUtterance: String,
         porterRequireConfirmation: Boolean = true
+    ): Boolean = requiresConfirmation(
+        toolCall = toolCall,
+        originalUtterance = originalUtterance,
+        options = ConfirmationOptions(
+            telegramAutoRun = false,
+            porterAutoRun = !porterRequireConfirmation,
+            taskerAutoRun = true,
+            osmandAutoRun = true,
+            targetAppAutoRun = true
+        )
+    )
+
+    fun requiresConfirmation(
+        toolCall: AiToolCall,
+        originalUtterance: String,
+        options: ConfirmationOptions
     ): Boolean {
+        val utteranceImmediate = userRequestedImmediateExecution(originalUtterance)
+        if (utteranceImmediate) return false
+
         return when (toolCall.name) {
             AssistantTools.TOOL_SEND_TELEGRAM -> {
+                if (options.telegramAutoRun) return false
                 val modelImmediate = toolCall.args["send_immediately"]
                     ?.jsonPrimitive?.booleanOrNull ?: false
-                val utteranceImmediate = userRequestedImmediateExecution(originalUtterance)
-                !(modelImmediate || utteranceImmediate)
+                !modelImmediate
             }
 
             AssistantTools.TOOL_PORTER_ACTION -> {
-                if (!porterRequireConfirmation) return false
+                if (options.porterAutoRun) return false
                 val action = toolCall.args["action"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 if (!PorterCommandBuilder.isMutatingAction(action)) return false
                 val modelImmediate = toolCall.args["run_immediately"]
                     ?.jsonPrimitive?.booleanOrNull ?: false
-                val utteranceImmediate = userRequestedImmediateExecution(originalUtterance)
-                !(modelImmediate || utteranceImmediate)
+                !modelImmediate
             }
 
-            // Navigation, Tasker, app launching, and read-only actions execute directly
+            AssistantTools.TOOL_RUN_TASKER_TASK -> !options.taskerAutoRun
+
+            AssistantTools.TOOL_NAVIGATE_OSMAND,
+            AssistantTools.TOOL_CONTROL_OSMAND -> !options.osmandAutoRun
+
+            AssistantTools.TOOL_OPEN_APP -> !options.targetAppAutoRun
+
+            AssistantTools.TOOL_SCREEN_ACTION -> {
+                val action = toolCall.args["action"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                if (action == "read_screen") false else !options.targetAppAutoRun
+            }
+
+            // Read-only listing and flashlight run directly
             else -> false
         }
     }
@@ -90,6 +133,33 @@ object ConfirmationPolicy {
                     toolCall = toolCall,
                     summary = "Porter ($action): $detail",
                     confirmationPrompt = "Run Porter $action ($detail)? Say yes to confirm or no to cancel."
+                )
+            }
+
+            AssistantTools.TOOL_RUN_TASKER_TASK -> {
+                val taskName = toolCall.args["task_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                PendingAction(
+                    toolCall = toolCall,
+                    summary = "Tasker → $taskName",
+                    confirmationPrompt = "Run Tasker task \"$taskName\"? Say yes to confirm or no to cancel."
+                )
+            }
+
+            AssistantTools.TOOL_NAVIGATE_OSMAND -> {
+                val dest = toolCall.args["destination"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                PendingAction(
+                    toolCall = toolCall,
+                    summary = "OsmAnd → Navigate to $dest",
+                    confirmationPrompt = "Start OsmAnd navigation to $dest? Say yes to confirm or no to cancel."
+                )
+            }
+
+            AssistantTools.TOOL_OPEN_APP -> {
+                val appName = toolCall.args["app_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                PendingAction(
+                    toolCall = toolCall,
+                    summary = "Open app: $appName",
+                    confirmationPrompt = "Open $appName? Say yes to confirm or no to cancel."
                 )
             }
 

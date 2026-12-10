@@ -153,4 +153,79 @@ class ConfirmationPolicyTest {
             )
         )
     }
+
+    @Test
+    fun perAppConfirmationOptionsControlPorterTaskerTelegramOsmAndAndApps() {
+        val porterCall = AiToolCall(
+            id = "o1",
+            name = AssistantTools.TOOL_PORTER_ACTION,
+            args = buildJsonObject {
+                put("action", "toggle_wifi")
+                put("enabled", false)
+            }
+        )
+        val taskerCall = AiToolCall(
+            id = "o2",
+            name = AssistantTools.TOOL_RUN_TASKER_TASK,
+            args = buildJsonObject { put("task_name", "Bedtime") }
+        )
+        val telegramCall = AiToolCall(
+            id = "o3",
+            name = AssistantTools.TOOL_SEND_TELEGRAM,
+            args = buildJsonObject {
+                put("recipient", "Mander")
+                put("message", "Hi")
+            }
+        )
+        val osmandCall = AiToolCall(
+            id = "o4",
+            name = AssistantTools.TOOL_NAVIGATE_OSMAND,
+            args = buildJsonObject { put("destination", "Home") }
+        )
+        val openAppCall = AiToolCall(
+            id = "o5",
+            name = AssistantTools.TOOL_OPEN_APP,
+            args = buildJsonObject { put("app_name", "Spotify") }
+        )
+        val tapScreenCall = AiToolCall(
+            id = "o6",
+            name = AssistantTools.TOOL_SCREEN_ACTION,
+            args = buildJsonObject { put("action", "click_text"); put("text", "Play") }
+        )
+        val readScreenCall = AiToolCall(
+            id = "o7",
+            name = AssistantTools.TOOL_SCREEN_ACTION,
+            args = buildJsonObject { put("action", "read_screen") }
+        )
+
+        val allAutoRun = ConfirmationOptions(
+            telegramAutoRun = true,
+            porterAutoRun = true,
+            taskerAutoRun = true,
+            osmandAutoRun = true,
+            targetAppAutoRun = true
+        )
+        assertFalse(ConfirmationPolicy.requiresConfirmation(porterCall, "Turn off wifi", allAutoRun))
+        assertFalse(ConfirmationPolicy.requiresConfirmation(taskerCall, "Run bedtime", allAutoRun))
+        assertFalse(ConfirmationPolicy.requiresConfirmation(telegramCall, "Text Mander hi", allAutoRun))
+        assertFalse(ConfirmationPolicy.requiresConfirmation(osmandCall, "Navigate home", allAutoRun))
+        assertFalse(ConfirmationPolicy.requiresConfirmation(openAppCall, "Open Spotify", allAutoRun))
+        assertFalse(ConfirmationPolicy.requiresConfirmation(tapScreenCall, "Tap Play", allAutoRun))
+
+        val allConfirm = ConfirmationOptions(
+            telegramAutoRun = false,
+            porterAutoRun = false,
+            taskerAutoRun = false,
+            osmandAutoRun = false,
+            targetAppAutoRun = false
+        )
+        assertTrue(ConfirmationPolicy.requiresConfirmation(porterCall, "Turn off wifi", allConfirm))
+        assertTrue(ConfirmationPolicy.requiresConfirmation(taskerCall, "Run bedtime", allConfirm))
+        assertTrue(ConfirmationPolicy.requiresConfirmation(telegramCall, "Text Mander hi", allConfirm))
+        assertTrue(ConfirmationPolicy.requiresConfirmation(osmandCall, "Navigate home", allConfirm))
+        assertTrue(ConfirmationPolicy.requiresConfirmation(openAppCall, "Open Spotify", allConfirm))
+        assertTrue(ConfirmationPolicy.requiresConfirmation(tapScreenCall, "Tap Play", allConfirm))
+        // Read-only read_screen should never prompt for confirmation
+        assertFalse(ConfirmationPolicy.requiresConfirmation(readScreenCall, "Read screen", allConfirm))
+    }
 }

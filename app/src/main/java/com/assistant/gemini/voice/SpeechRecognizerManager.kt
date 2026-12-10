@@ -38,7 +38,7 @@ class SpeechRecognizerManager(private val context: Context) {
     private var currentIsFollowUp = false
     private var currentFollowUpTimeoutSec = 0
     private var speechDetectedInSession = false
-    private var busyRetryCount = 0
+    private var recoveryRetryCount = 0
 
     private val followUpTickRunnable = object : Runnable {
         override fun run() {
@@ -81,7 +81,7 @@ class SpeechRecognizerManager(private val context: Context) {
                 currentIsFollowUp = isFollowUp
                 currentFollowUpTimeoutSec = if (isFollowUp) followUpTimeoutSec.coerceIn(3, 60) else 0
                 speechDetectedInSession = false
-                busyRetryCount = 0
+                recoveryRetryCount = 0
 
                 startRecognizerInternal()
             }
@@ -125,12 +125,12 @@ class SpeechRecognizerManager(private val context: Context) {
         val completeSilenceMs = if (currentIsFollowUp) {
             (currentFollowUpTimeoutSec * 1000L).coerceIn(3000L, 15000L)
         } else {
-            1800L
+            2200L
         }
         val possibleSilenceMs = if (currentIsFollowUp) {
             (completeSilenceMs - 500L).coerceAtLeast(1800L)
         } else {
-            1400L
+            1600L
         }
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -209,24 +209,29 @@ class SpeechRecognizerManager(private val context: Context) {
                 override fun onError(error: Int) {
                     clearTimers()
 
-                    // Auto-recover if Android's RecognitionService was still finishing release
-                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && busyRetryCount < MAX_BUSY_RETRIES) {
-                        busyRetryCount++
+                    // Auto-recover from transient Android 12-17 RecognitionService disconnect / busy
+                    val isRecoverable = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                        error == ERROR_SERVER_DISCONNECTED ||
+                        error == SpeechRecognizer.ERROR_CLIENT
+                    if (isRecoverable && recoveryRetryCount < MAX_RECOVERY_RETRIES) {
+                        recoveryRetryCount++
                         AppLogger.warn(
                             "Speech",
-                            "SpeechRecognizer busy (attempt $busyRetryCount/$MAX_BUSY_RETRIES); retrying after release."
+                            "SpeechRecognizer ${mapSpeechError(error)} (code $error, retry $recoveryRetryCount/$MAX_RECOVERY_RETRIES); reconnecting."
                         )
                         WakeWordForegroundService.pauseAndReleaseRecognizer {
-                            mainHandler.postDelayed({ startRecognizerInternal() }, 280L)
+                            mainHandler.postDelayed({ startRecognizerInternal() }, 420L)
                         }
                         return
                     }
 
                     // In conversational follow-up mode, silence / no match simply closes the window cleanly
                     if (currentIsFollowUp &&
-                        (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                        (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                            error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                            error == ERROR_SERVER_DISCONNECTED)
                     ) {
-                        AppLogger.info("Speech", "Follow-up window closed (no further speech).")
+                        AppLogger.info("Speech", "Follow-up window closed cleanly (code $error).")
                         _state.value = SpeechUiState(isListening = false)
                         onSilentTimeoutCallback?.invoke()
                         return
@@ -270,7 +275,13 @@ class SpeechRecognizerManager(private val context: Context) {
     }
 
     companion object {
-        private const val MAX_BUSY_RETRIES = 2
+        private const val MAX_RECOVERY_RETRIES = 2
+        private const val ERROR_TOO_MANY_REQUESTS = 10
+        private const val ERROR_SERVER_DISCONNECTED = 11
+        private const val ERROR_LANGUAGE_NOT_SUPPORTED = 12
+        private const val ERROR_LANGUAGE_UNAVAILABLE = 13
+        private const val ERROR_CANNOT_CHECK_SUPPORT = 14
+        private const val ERROR_CANNOT_LISTEN_TO_DOWNLOAD_EVENTS = 15
 
         fun mapSpeechError(code: Int): String = when (code) {
             SpeechRecognizer.ERROR_AUDIO -> "Microphone audio recording error."
@@ -282,6 +293,12 @@ class SpeechRecognizerManager(private val context: Context) {
             SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer is busy."
             SpeechRecognizer.ERROR_SERVER -> "Speech recognition server error."
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected."
+            ERROR_TOO_MANY_REQUESTS -> "Too many speech requests — pausing briefly."
+            ERROR_SERVER_DISCONNECTED -> "Speech service disconnected — reconnecting."
+            ERROR_LANGUAGE_NOT_SUPPORTED -> "Selected speech language is not supported."
+            ERROR_LANGUAGE_UNAVAILABLE -> "Speech language pack is unavailable."
+            ERROR_CANNOT_CHECK_SUPPORT -> "Cannot check speech recognition support."
+            ERROR_CANNOT_LISTEN_TO_DOWNLOAD_EVENTS -> "Cannot listen to speech model download."
             else -> "Speech recognition failed (code $code)."
         }
     }

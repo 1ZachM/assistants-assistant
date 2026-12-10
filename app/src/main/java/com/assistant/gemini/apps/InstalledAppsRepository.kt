@@ -41,7 +41,11 @@ class InstalledAppsRepository(
 
             val builtInTag = builtInTagFor(pkg)
             val existing = saved[pkg]
-            val config = existing?.copy(displayName = label) ?: AppInteractionConfig(
+            val effectiveRequireConfirm = !preferences.isAutoRunAllowedForPackage(pkg)
+            val config = existing?.copy(
+                displayName = label,
+                requireConfirmation = if (builtInTag != null) effectiveRequireConfirm else existing.requireConfirmation
+            ) ?: AppInteractionConfig(
                 packageName = pkg,
                 displayName = label,
                 enabled = builtInTag != null,
@@ -49,7 +53,8 @@ class InstalledAppsRepository(
                     AppInteractionMode.DIRECT_INTEGRATION
                 } else {
                     AppInteractionMode.AUTO
-                }
+                },
+                requireConfirmation = effectiveRequireConfirm
             )
 
             entries += InstalledAppEntry(

@@ -31,6 +31,7 @@ object AssistantTools {
     const val TOOL_LIST_TASKER_TASKS = "list_tasker_tasks"
     const val TOOL_RUN_TASKER_TASK = "run_tasker_task"
     const val TOOL_PORTER_ACTION = "porter_device_action"
+    const val TOOL_TOGGLE_FLASHLIGHT = "toggle_flashlight"
 
     val ALL_DECLARATIONS: List<ToolDeclarationSpec> = listOf(
         ToolDeclarationSpec(
@@ -248,6 +249,18 @@ object AssistantTools {
                     description = "Set true only if user explicitly asked to run without confirmation."
                 )
             )
+        ),
+        ToolDeclarationSpec(
+            name = TOOL_TOGGLE_FLASHLIGHT,
+            description = "Turn the Android phone's camera flashlight (torch) on or off immediately.",
+            params = listOf(
+                ToolParamSpec(
+                    name = "enabled",
+                    type = "boolean",
+                    description = "True to turn the flashlight on, false to turn it off.",
+                    required = true
+                )
+            )
         )
     )
 
@@ -292,15 +305,17 @@ object AssistantTools {
                - Whenever the user asks to navigate, drive, walk, bike, or get directions to a place/address, call `$TOOL_NAVIGATE_OSMAND`.
                - Default profile is "$defaultOsmAndProfile" unless the user specifies car/driving, bicycle/cycling, pedestrian/walking, hiking, motorcycle, truck, or boat.
                - For stop/pause/resume/mute/unmute navigation requests, call `$TOOL_CONTROL_OSMAND`.
-            3. Tasker automations (`$TOOL_LIST_TASKER_TASKS`, `$TOOL_RUN_TASKER_TASK`) [currently $taskerStatus]:
+            3. Flashlight (`$TOOL_TOGGLE_FLASHLIGHT`):
+               - Whenever the user asks to turn the flashlight / torch on or off, ALWAYS call `$TOOL_TOGGLE_FLASHLIGHT` directly (faster and more reliable than shell commands).
+            4. Tasker automations (`$TOOL_LIST_TASKER_TASKS`, `$TOOL_RUN_TASKER_TASK`) [currently $taskerStatus]:
                - When the user asks to run a Tasker task, routine, or automation, call `$TOOL_LIST_TASKER_TASKS` first if you don't know the exact task name, then call `$TOOL_RUN_TASKER_TASK` with the matching name and optional `par1`/`par2`.
-            4. Porter / Shizuku privileged control (`$TOOL_PORTER_ACTION`) [currently $porterStatus]:
+            5. Porter / Shizuku privileged control (`$TOOL_PORTER_ACTION`) [currently $porterStatus]:
                - Use `$TOOL_PORTER_ACTION` for deeper system/app control (Wi-Fi/Bluetooth toggles, Android settings get/put, force-stopping apps, ADB input taps/keyevents, or shell commands) when Porter is connected.
                - Prefer structured actions (`toggle_wifi`, `put_setting`, `force_stop_app`, `keyevent`, etc.) over raw `shell` whenever possible.
-            5. Other apps (`$TOOL_OPEN_APP`, `$TOOL_SCREEN_ACTION`):
+            6. Other apps (`$TOOL_OPEN_APP`, `$TOOL_SCREEN_ACTION`):
                - Use `$TOOL_OPEN_APP` to launch installed apps by name or user alias.
                - Use `$TOOL_SCREEN_ACTION` to read or interact with the current screen via Android Accessibility if requested.
-            6. If a required field is missing (for example, the user says "text Mander on Telegram" without a message body), ask a brief clarifying question instead of calling the tool.
+            7. If a required field is missing (for example, the user says "text Mander on Telegram" without a message body), ask a brief clarifying question instead of calling the tool.
         """.trimIndent() + appsSection
     }
 

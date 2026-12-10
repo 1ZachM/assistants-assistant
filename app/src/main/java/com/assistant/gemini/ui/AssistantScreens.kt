@@ -247,6 +247,7 @@ fun AssistantRootScreen(
 
                 2 -> SettingsTab(
                     app = app,
+                    hasLocationPermission = hasLocationPermission,
                     tdAuthState = tdAuthState,
                     isAccessibilityConnected = isAccessibilityConnected,
                     wakeWordRunning = wakeWordRunning,
@@ -709,6 +710,7 @@ private fun StatusPill(label: String, ok: Boolean) {
 @Composable
 private fun SettingsTab(
     app: AssistantApp,
+    hasLocationPermission: Boolean,
     tdAuthState: TdAuthUiState,
     isAccessibilityConnected: Boolean,
     wakeWordRunning: Boolean,
@@ -736,10 +738,10 @@ private fun SettingsTab(
     var selectedGeminiModel by remember { mutableStateOf(app.preferences.geminiModel) }
     var openRouterApiKey by remember { mutableStateOf(app.preferences.openRouterApiKey) }
     var openRouterModel by remember { mutableStateOf(app.preferences.openRouterModel) }
-    var showKey by remember { mutableStateOf(false) }
 
     // Telegram preferences (moved from former Telegram bottom tab)
     var selectedTelegramMode by remember { mutableStateOf(app.preferences.telegramMode) }
+    var telegramAutoRun by remember { mutableStateOf(app.preferences.telegramAutoRunWithoutConfirmation) }
     var tdApiIdText by remember {
         mutableStateOf(app.preferences.telegramApiId.takeIf { it > 0 }?.toString().orEmpty())
     }
@@ -751,15 +753,17 @@ private fun SettingsTab(
 
     // Tasker & Porter preferences
     var taskerEnabled by remember { mutableStateOf(app.preferences.taskerEnabled) }
+    var taskerAutoRun by remember { mutableStateOf(app.preferences.taskerAutoRunWithoutConfirmation) }
     var discoveredTaskerTasks by remember { mutableStateOf<List<TaskerTaskInfo>>(emptyList()) }
     var taskerNotice by remember { mutableStateOf<String?>(null) }
 
     var porterEnabled by remember { mutableStateOf(app.preferences.porterEnabled) }
-    var porterConfirm by remember { mutableStateOf(app.preferences.porterRequireConfirmation) }
+    var porterAutoRun by remember { mutableStateOf(app.preferences.porterAutoRunWithoutConfirmation) }
     var porterNotice by remember { mutableStateOf<String?>(null) }
 
     // OsmAnd & Voice preferences
     var selectedProfile by remember { mutableStateOf(app.preferences.osmandDefaultProfile) }
+    var osmandAutoRun by remember { mutableStateOf(app.preferences.osmandAutoRunWithoutConfirmation) }
     var speakResponses by remember { mutableStateOf(app.preferences.speakResponses) }
     var autoListenConfirm by remember { mutableStateOf(app.preferences.autoListenForConfirmation) }
     var feedback by remember { mutableStateOf<String?>(null) }
@@ -942,20 +946,13 @@ private fun SettingsTab(
                 )
 
                 if (selectedProvider == AiProvider.GEMINI) {
-                    OutlinedTextField(
+                    SecretTextField(
                         value = geminiApiKey,
                         onValueChange = {
                             geminiApiKey = it
                             app.preferences.geminiApiKey = it
                         },
-                        label = { Text("Google AI Studio API Key") },
-                        singleLine = true,
-                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            TextButton(onClick = { showKey = !showKey }) {
-                                Text(if (showKey) "Hide" else "Show")
-                            }
-                        },
+                        label = "Google AI Studio API Key",
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedButton(onClick = { openUrl(context, "https://aistudio.google.com/apikey") }) {
@@ -988,20 +985,13 @@ private fun SettingsTab(
                         modifier = Modifier.fillMaxWidth()
                     )
                 } else {
-                    OutlinedTextField(
+                    SecretTextField(
                         value = openRouterApiKey,
                         onValueChange = {
                             openRouterApiKey = it
                             app.preferences.openRouterApiKey = it
                         },
-                        label = { Text("OpenRouter API Key (sk-or-...)") },
-                        singleLine = true,
-                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            TextButton(onClick = { showKey = !showKey }) {
-                                Text(if (showKey) "Hide" else "Show")
-                            }
-                        },
+                        label = "OpenRouter API Key (sk-or-...)",
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedButton(onClick = { openUrl(context, "https://openrouter.ai/keys") }) {
@@ -1078,18 +1068,18 @@ private fun SettingsTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Confirm Privileged Commands", style = MaterialTheme.typography.bodyMedium)
+                        Text("Auto-run without confirmation", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "Ask Yes/No before mutating settings, force-stopping apps, or running shell commands.",
+                            "Run Porter commands immediately. Uncheck to ask Yes/No before mutating settings or running shell commands.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Switch(
-                        checked = porterConfirm,
+                        checked = porterAutoRun,
                         onCheckedChange = {
-                            porterConfirm = it
-                            app.preferences.porterRequireConfirmation = it
+                            porterAutoRun = it
+                            app.preferences.porterAutoRunWithoutConfirmation = it
                         }
                     )
                 }
@@ -1150,7 +1140,7 @@ private fun SettingsTab(
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val taskerInstalled = app.taskerController.isInstalled()
-                val taskerPermGranted = app.taskerController.hasRunTasksPermission()
+                var taskerPermGranted by remember { mutableStateOf(app.taskerController.hasRunTasksPermission()) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1189,9 +1179,48 @@ private fun SettingsTab(
                 }
 
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-run without confirmation", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Run Tasker tasks immediately. Uncheck to ask Yes/No before triggering tasks.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = taskerAutoRun,
+                        onCheckedChange = {
+                            taskerAutoRun = it
+                            app.preferences.taskerAutoRunWithoutConfirmation = it
+                        }
+                    )
+                }
+
+                Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (taskerInstalled && !taskerPermGranted && porterState.isReady) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    val res = app.porterController.grantTaskerPermission()
+                                    taskerPermGranted = app.taskerController.hasRunTasksPermission()
+                                    taskerNotice = if (taskerPermGranted) {
+                                        "Tasker permission granted via Porter!"
+                                    } else {
+                                        res.summary
+                                    }
+                                }
+                            }
+                        ) {
+                            Text("Grant Perm (Porter)")
+                        }
+                    }
                     Button(
                         enabled = taskerInstalled,
                         onClick = {
@@ -1280,6 +1309,28 @@ private fun SettingsTab(
                     )
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-send without confirmation", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Off by default so Telegram messages ask Yes/No first. Enable to send immediately.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = telegramAutoRun,
+                        onCheckedChange = {
+                            telegramAutoRun = it
+                            app.preferences.telegramAutoRunWithoutConfirmation = it
+                        }
+                    )
+                }
+
                 Text("Telegram Delivery Mode", style = MaterialTheme.typography.labelLarge)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1322,11 +1373,10 @@ private fun SettingsTab(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                SecretTextField(
                     value = tdApiHashText,
                     onValueChange = { tdApiHashText = it },
-                    label = { Text("Telegram api_hash") },
-                    singleLine = true,
+                    label = "Telegram api_hash",
                     modifier = Modifier.fillMaxWidth()
                 )
                 Button(
@@ -1364,12 +1414,11 @@ private fun SettingsTab(
                     }
 
                     is TdAuthUiState.WaitCode -> {
-                        OutlinedTextField(
+                        SecretTextField(
                             value = codeText,
                             onValueChange = { codeText = it },
-                            label = { Text("Telegram verification code") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
+                            label = "Telegram verification code",
+                            keyboardType = KeyboardType.NumberPassword,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(onClick = {
@@ -1381,20 +1430,14 @@ private fun SettingsTab(
                     }
 
                     is TdAuthUiState.WaitPassword -> {
-                        OutlinedTextField(
+                        SecretTextField(
                             value = passwordText,
                             onValueChange = { passwordText = it },
-                            label = {
-                                Text(
-                                    if (tdAuthState.passwordHint.isNotBlank()) {
-                                        "2FA Password (hint: ${tdAuthState.passwordHint})"
-                                    } else {
-                                        "2FA Password"
-                                    }
-                                )
+                            label = if (tdAuthState.passwordHint.isNotBlank()) {
+                                "2FA Password (hint: ${tdAuthState.passwordHint})"
+                            } else {
+                                "2FA Password"
                             },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(onClick = {
@@ -1478,6 +1521,28 @@ private fun SettingsTab(
                     )
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-run without confirmation", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Start navigation immediately. Uncheck to ask Yes/No before launching OsmAnd.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = osmandAutoRun,
+                        onCheckedChange = {
+                            osmandAutoRun = it
+                            app.preferences.osmandAutoRunWithoutConfirmation = it
+                        }
+                    )
+                }
+
                 Text("Default Routing Profile", style = MaterialTheme.typography.labelLarge)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1509,8 +1574,17 @@ private fun SettingsTab(
                         Spacer(Modifier.width(6.dp))
                         Text("Test OsmAnd")
                     }
-                    OutlinedButton(onClick = onRequestLocationPermission) {
-                        Text("Grant GPS Bias")
+                    OutlinedButton(
+                        onClick = {
+                            if (hasLocationPermission) {
+                                feedback = "GPS Bias (Location permission) is already granted."
+                            } else {
+                                onRequestLocationPermission()
+                                feedback = "Requested Location permission for OsmAnd GPS bias."
+                            }
+                        }
+                    ) {
+                        Text(if (hasLocationPermission) "GPS Bias Granted ✓" else "Grant GPS Bias")
                     }
                 }
             }

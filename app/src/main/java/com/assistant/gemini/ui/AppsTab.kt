@@ -77,6 +77,25 @@ fun AppsTab(
 
     fun updateAppConfig(updatedConfig: AppInteractionConfig) {
         app.preferences.saveAppConfig(updatedConfig)
+        when (updatedConfig.packageName) {
+            "org.telegram.messenger",
+            "org.telegram.messenger.web",
+            "org.thunderdog.challegram" ->
+                app.preferences.telegramAutoRunWithoutConfirmation = !updatedConfig.requireConfirmation
+
+            "net.osmand.plus",
+            "net.osmand",
+            "net.osmand.dev" ->
+                app.preferences.osmandAutoRunWithoutConfirmation = !updatedConfig.requireConfirmation
+
+            "net.dinglisch.android.taskerm",
+            "net.dinglisch.android.tasker" ->
+                app.preferences.taskerAutoRunWithoutConfirmation = !updatedConfig.requireConfirmation
+
+            "eu.darken.porter",
+            "moe.shizuku.privileged.api" ->
+                app.preferences.porterAutoRunWithoutConfirmation = !updatedConfig.requireConfirmation
+        }
         installedApps = installedApps.map { entry ->
             if (entry.packageName == updatedConfig.packageName) {
                 entry.copy(config = updatedConfig)
@@ -302,6 +321,7 @@ private fun AppConfigCard(
                     if (cfg.enabled) {
                         val meta = buildList {
                             add(cfg.interactionMode.label)
+                            add(if (!cfg.requireConfirmation) "Auto-run" else "Ask first")
                             if (cfg.aliases.isNotBlank()) add("Aliases: ${cfg.aliases}")
                             if (cfg.customNotes.isNotBlank()) add("Custom notes")
                         }.joinToString(" • ")
@@ -381,17 +401,17 @@ private fun AppConfigCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Confirm before actions", style = MaterialTheme.typography.bodyMedium)
+                            Text("Auto-run without confirmation", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                "Tell the AI to confirm before performing sensitive actions in this app.",
+                                "When checked, commands for ${entry.displayName} run right away. Uncheck to ask Yes/No before executing.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(
-                            checked = cfg.requireConfirmation,
-                            onCheckedChange = { checked ->
-                                onSaveConfig(cfg.copy(requireConfirmation = checked))
+                            checked = !cfg.requireConfirmation,
+                            onCheckedChange = { autoRun ->
+                                onSaveConfig(cfg.copy(requireConfirmation = !autoRun))
                             }
                         )
                     }

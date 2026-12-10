@@ -2,15 +2,19 @@ package com.assistant.gemini.assistant
 
 import android.content.Context
 import android.content.Intent
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import com.assistant.gemini.accessibility.AssistantAccessibilityService
 import com.assistant.gemini.ai.AiToolCall
 import com.assistant.gemini.apps.InstalledAppsRepository
 import com.assistant.gemini.data.AppPreferences
+import com.assistant.gemini.diagnostics.AppLogger
 import com.assistant.gemini.gemini.AssistantTools
 import com.assistant.gemini.navigation.OsmAndController
 import com.assistant.gemini.porter.PorterCommandBuilder
 import com.assistant.gemini.porter.PorterController
 import com.assistant.gemini.tasker.TaskerController
+import com.assistant.gemini.tasker.TaskerIntentBuilder
 import com.assistant.gemini.telegram.TelegramRouter
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -55,6 +59,7 @@ class ToolExecutor(
             AssistantTools.TOOL_LIST_TASKER_TASKS -> executeListTaskerTasks()
             AssistantTools.TOOL_RUN_TASKER_TASK -> executeRunTaskerTask(toolCall.args)
             AssistantTools.TOOL_PORTER_ACTION -> executePorterAction(toolCall.args)
+            AssistantTools.TOOL_TOGGLE_FLASHLIGHT -> executeToggleFlashlight(toolCall.args)
             else -> ToolExecutionResult(
                 success = false,
                 spokenSummary = "Unknown tool: ${toolCall.name}",
@@ -305,7 +310,7 @@ class ToolExecutor(
         )
     }
 
-    private fun executeRunTaskerTask(args: JsonObject): ToolExecutionResult {
+    private suspend fun executeRunTaskerTask(args: JsonObject): ToolExecutionResult {
         if (!preferences.taskerEnabled) {
             return ToolExecutionResult(
                 success = false,
@@ -320,21 +325,123 @@ class ToolExecutor(
         val varsRaw = args["variables_json"]?.jsonPrimitive?.contentOrNull
 
         val extraVars = parseVariablesJson(varsRaw)
+
+        // If PERMISSION_RUN_TASKS is missing and Porter is ready, try granting it via Porter first
+        if (!taskerController.hasRunTasksPermission() &&
+            preferences.porterEnabled &&
+            porterController.uiState.value.isReady
+        ) {
+            AppLogger.info("Tasker", "Attempting to grant Tasker permission via Porter.")
+            porterController.grantTaskerPermission()
+        }
+
         val result = taskerController.runTask(
             taskName = taskName,
             par1 = par1,
             par2 = par2,
             extraVariables = extraVars
         )
+        if (result.success) {
+            return ToolExecutionResult(
+                success = true,
+                spokenSummary = result.message,
+                payload = buildJsonObject {
+                    put("success", true)
+                    put("task_name", taskName)
+                    put("message", result.message)
+                }
+            )
+        }
+
+        // Fallback: if Tasker broadcast failed due to permission and Porter is ready, send broadcast via ADB shell
+        if (!taskerController.hasRunTasksPermission() &&
+            taskName.isNotBlank() &&
+            preferences.porterEnabled &&
+            porterController.uiState.value.isReady
+        ) {
+            val safeName = taskName.replace("'", "'\\''")
+            val cmd = buildString {
+                append("am broadcast -a ${TaskerIntentBuilder.ACTION_TASK} --es task_name '$safeName'")
+                if (!par1.isNullOrBlank()) {
+                    append(" --es par1 '${par1.replace("'", "'\\''")}'")
+                }
+                if (!par2.isNullOrBlank()) {
+                    append(" --es par2 '${par2.replace("'", "'\\''")}'")
+                }
+            }
+            val porterRes = porterController.execShell(cmd)
+            if (porterRes.success) {
+                val msg = "Triggered Tasker task \"$taskName\" via Porter."
+                return ToolExecutionResult(
+                    success = true,
+                    spokenSummary = msg,
+                    payload = buildJsonObject {
+                        put("success", true)
+                        put("task_name", taskName)
+                        put("via", "porter")
+                        put("message", msg)
+                    }
+                )
+            }
+        }
+
         return ToolExecutionResult(
-            success = result.success,
+            success = false,
             spokenSummary = result.message,
             payload = buildJsonObject {
-                put("success", result.success)
+                put("success", false)
                 put("task_name", taskName)
                 put("message", result.message)
             }
         )
+    }
+
+    private var lastTorchState: Boolean = false
+
+    private fun executeToggleFlashlight(args: JsonObject): ToolExecutionResult {
+        val requested = args["enabled"]?.jsonPrimitive?.booleanOrNull
+        val targetState = requested ?: !lastTorchState
+        return try {
+            val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val torchCameraId = cameraManager.cameraIdList.firstOrNull { id ->
+                val chars = cameraManager.getCameraCharacteristics(id)
+                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                hasFlash && facing == CameraCharacteristics.LENS_FACING_BACK
+            } ?: cameraManager.cameraIdList.firstOrNull { id ->
+                cameraManager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+
+            if (torchCameraId == null) {
+                return ToolExecutionResult(
+                    success = false,
+                    spokenSummary = "No camera flashlight was found on this device.",
+                    payload = buildJsonObject { put("error", "No flash unit available") }
+                )
+            }
+
+            cameraManager.setTorchMode(torchCameraId, targetState)
+            lastTorchState = targetState
+            val stateLabel = if (targetState) "on" else "off"
+            AppLogger.info("Flashlight", "Torch turned $stateLabel (cameraId=$torchCameraId)")
+            ToolExecutionResult(
+                success = true,
+                spokenSummary = "Flashlight turned $stateLabel.",
+                payload = buildJsonObject {
+                    put("success", true)
+                    put("enabled", targetState)
+                }
+            )
+        } catch (e: Exception) {
+            AppLogger.error("Flashlight", "Failed to set torch mode.", e)
+            val msg = "Couldn't toggle the flashlight: ${e.message ?: e.javaClass.simpleName}"
+            ToolExecutionResult(
+                success = false,
+                spokenSummary = msg,
+                payload = buildJsonObject { put("error", msg) }
+            )
+        }
     }
 
     private suspend fun executePorterAction(args: JsonObject): ToolExecutionResult {

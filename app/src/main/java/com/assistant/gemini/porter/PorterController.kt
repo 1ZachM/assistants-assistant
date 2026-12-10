@@ -327,6 +327,11 @@ class PorterController(private val context: Context) {
         return execShell(cmd)
     }
 
+    suspend fun grantTaskerPermission(): PorterExecResult {
+        val cmd = "pm grant ${context.packageName} net.dinglisch.android.taskerm.PERMISSION_RUN_TASKS"
+        return execShell(cmd)
+    }
+
     fun openPorterOrSetupPage() {
         val pkg = _uiState.value.managerPackageName
             ?: listOf("eu.darken.porter", "moe.shizuku.privileged.api").firstOrNull { candidate ->

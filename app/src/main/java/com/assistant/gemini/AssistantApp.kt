@@ -91,7 +91,8 @@ class AssistantApp : Application() {
             toolExecutor = toolExecutor,
             ttsManager = ttsManager,
             taskerController = taskerController,
-            porterController = porterController
+            porterController = porterController,
+            installedAppsRepository = installedAppsRepository
         )
         updateChecker = UpdateChecker()
 

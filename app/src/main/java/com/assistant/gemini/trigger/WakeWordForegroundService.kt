@@ -28,8 +28,11 @@ import java.util.Locale
 
 /**
  * Foreground microphone service that continuously listens for user-configured wake phrases
- * (e.g. "okay Friday", "hey Jarvis") using Android's SpeechRecognizer and IMMEDIATELY releases
- * its SpeechRecognizer whenever the user taps the mic button or triggers an active command session.
+ * (e.g. "okay Friday", "hey Jarvis") using Android's SpeechRecognizer.
+ *
+ * Reuses a single SpeechRecognizer binder across passive cycles (avoiding Android 14-17
+ * RecognitionService rate-limits / ERROR_SERVER_DISCONNECTED) and immediately destroys it on
+ * active mic handoff so the mic button never hits ERROR_RECOGNIZER_BUSY.
  */
 class WakeWordForegroundService : Service() {
 
@@ -37,6 +40,8 @@ class WakeWordForegroundService : Service() {
     private var recognizer: SpeechRecognizer? = null
     private var isStopped = false
     private var lastTriggerMs = 0L
+    private var consecutiveErrorCount = 0
+    private var lastLoggedErrorCode = -1
 
     private val restartRunnable = Runnable {
         if (!isStopped) {
@@ -62,6 +67,8 @@ class WakeWordForegroundService : Service() {
 
         activeInstance = this
         isStopped = false
+        consecutiveErrorCount = 0
+        lastLoggedErrorCode = -1
         val app = application as AssistantApp
         val notification = buildNotification(app.preferences.wakePhrasesList())
 
@@ -78,7 +85,7 @@ class WakeWordForegroundService : Service() {
         _isRunning.value = true
         _lastStatus.value = "Listening for wake phrase..."
         AppLogger.info("WakeWord", "Wake-word listener started (phrases: ${app.preferences.wakePhrasesRaw}).")
-        scheduleRestart(delayMs = 250L)
+        scheduleRestart(delayMs = 300L)
         return START_STICKY
     }
 
@@ -97,7 +104,8 @@ class WakeWordForegroundService : Service() {
 
     /**
      * Immediately cancels and destroys the passive SpeechRecognizer on the main thread so another
-     * SpeechRecognizer (like the main mic button) does not hit ERROR_RECOGNIZER_BUSY.
+     * SpeechRecognizer (like the main mic button) does not hit ERROR_RECOGNIZER_BUSY or
+     * ERROR_SERVER_DISCONNECTED.
      *
      * @return true if a passive recognizer instance was active and had to be released.
      */
@@ -111,17 +119,147 @@ class WakeWordForegroundService : Service() {
         return true
     }
 
+    private fun ensurePassiveRecognizer(app: AssistantApp) {
+        if (recognizer != null) return
+        recognizer = SpeechRecognizer.createSpeechRecognizer(applicationContext).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    consecutiveErrorCount = 0
+                    lastLoggedErrorCode = -1
+                    _lastStatus.value = "Listening for: ${app.preferences.wakePhrasesRaw}"
+                }
+
+                override fun onBeginningOfSpeech() = Unit
+                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onEndOfSpeech() = Unit
+
+                override fun onError(error: Int) {
+                    if (_isPausedForActiveSession.value || isStopped) {
+                        releaseRecognizerNow()
+                        return
+                    }
+                    when (error) {
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                            _lastStatus.value = "Microphone permission required."
+                            AppLogger.error("WakeWord", "Microphone permission missing for wake service.")
+                            stopSelf()
+                            return
+                        }
+
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                            // Normal quiet cycle — reuse recognizer with gentle pause
+                            consecutiveErrorCount = 0
+                            scheduleRestart(delayMs = 700L)
+                        }
+
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                        ERROR_SERVER_DISCONNECTED,
+                        ERROR_TOO_MANY_REQUESTS,
+                        SpeechRecognizer.ERROR_CLIENT -> {
+                            consecutiveErrorCount++
+                            if (lastLoggedErrorCode != error || consecutiveErrorCount == 1) {
+                                lastLoggedErrorCode = error
+                                AppLogger.warn(
+                                    "WakeWord",
+                                    "Passive recognizer error code $error; backing off cleanly."
+                                )
+                            }
+                            // Destroy binder on disconnect/client/busy so next attempt gets a fresh session
+                            releaseRecognizerNow()
+                            val backoff = when (consecutiveErrorCount) {
+                                1 -> 1500L
+                                2 -> 3000L
+                                3 -> 5000L
+                                else -> 8000L
+                            }
+                            scheduleRestart(delayMs = backoff)
+                        }
+
+                        SpeechRecognizer.ERROR_NETWORK,
+                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
+                            consecutiveErrorCount++
+                            scheduleRestart(delayMs = 3000L)
+                        }
+
+                        else -> {
+                            consecutiveErrorCount++
+                            scheduleRestart(delayMs = 1500L)
+                        }
+                    }
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val candidates = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        .orEmpty()
+                    for (text in candidates) {
+                        val match = WakeWordMatcher.match(text, app.preferences.wakePhrasesList())
+                        if (match != null && match.trailingCommand.isEmpty()) {
+                            _lastStatus.value = "Heard \"${match.matchedPhrase}\"..."
+                            break
+                        }
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    if (_isPausedForActiveSession.value || isStopped) {
+                        releaseRecognizerNow()
+                        return
+                    }
+                    consecutiveErrorCount = 0
+                    val candidates = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        .orEmpty()
+
+                    val phrases = app.preferences.wakePhrasesList()
+                    val match = candidates.firstNotNullOfOrNull { WakeWordMatcher.match(it, phrases) }
+
+                    if (match != null && System.currentTimeMillis() - lastTriggerMs > 1500L) {
+                        lastTriggerMs = System.currentTimeMillis()
+                        _lastStatus.value = "Triggered by \"${match.matchedPhrase}\""
+                        AppLogger.info(
+                            "WakeWord",
+                            "Wake phrase matched: \"${match.matchedPhrase}\" (inline=${match.trailingCommand.isNotBlank()})."
+                        )
+                        _isPausedForActiveSession.value = true
+                        releaseRecognizerNow()
+
+                        if (match.trailingCommand.isNotBlank()) {
+                            TriggerCoordinator.fireDirectCommand(
+                                context = this@WakeWordForegroundService,
+                                preferences = app.preferences,
+                                command = match.trailingCommand,
+                                source = "wake_word:${match.matchedPhrase}"
+                            )
+                        } else {
+                            TriggerCoordinator.fireVoiceTrigger(
+                                context = this@WakeWordForegroundService,
+                                preferences = app.preferences,
+                                source = "wake_word:${match.matchedPhrase}"
+                            )
+                        }
+                    } else {
+                        scheduleRestart(delayMs = 600L)
+                    }
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            })
+        }
+    }
+
     private fun beginPassiveListening() {
         if (isStopped) return
         val app = application as AssistantApp
 
-        // Do not hold the RecognitionService while an active voice session or TTS is running
         if (_isPausedForActiveSession.value ||
             app.speechManager.state.value.isListening ||
             app.ttsManager.isSpeaking.value
         ) {
             releaseRecognizerNow()
-            scheduleRestart(delayMs = 700L)
+            scheduleRestart(delayMs = 900L)
             return
         }
 
@@ -133,103 +271,7 @@ class WakeWordForegroundService : Service() {
         }
 
         runCatching {
-            releaseRecognizerNow()
-            recognizer = SpeechRecognizer.createSpeechRecognizer(applicationContext).apply {
-                setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {
-                        _lastStatus.value = "Listening for: ${app.preferences.wakePhrasesRaw}"
-                    }
-
-                    override fun onBeginningOfSpeech() = Unit
-                    override fun onRmsChanged(rmsdB: Float) = Unit
-                    override fun onBufferReceived(buffer: ByteArray?) = Unit
-                    override fun onEndOfSpeech() = Unit
-
-                    override fun onError(error: Int) {
-                        if (_isPausedForActiveSession.value) {
-                            releaseRecognizerNow()
-                            return
-                        }
-                        val backoff = when (error) {
-                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                                AppLogger.warn("WakeWord", "Passive recognizer hit ERROR_RECOGNIZER_BUSY; backing off.")
-                                1200L
-                            }
-
-                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                                _lastStatus.value = "Microphone permission required."
-                                AppLogger.error("WakeWord", "Microphone permission missing for wake service.")
-                                stopSelf()
-                                return
-                            }
-
-                            SpeechRecognizer.ERROR_NETWORK,
-                            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> 2000L
-
-                            else -> 450L
-                        }
-                        scheduleRestart(backoff)
-                    }
-
-                    override fun onPartialResults(partialResults: Bundle?) {
-                        val candidates = partialResults
-                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            .orEmpty()
-                        for (text in candidates) {
-                            val match = WakeWordMatcher.match(text, app.preferences.wakePhrasesList())
-                            if (match != null && match.trailingCommand.isEmpty()) {
-                                _lastStatus.value = "Heard \"${match.matchedPhrase}\"..."
-                                break
-                            }
-                        }
-                    }
-
-                    override fun onResults(results: Bundle?) {
-                        if (_isPausedForActiveSession.value) {
-                            releaseRecognizerNow()
-                            return
-                        }
-                        val candidates = results
-                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            .orEmpty()
-
-                        val phrases = app.preferences.wakePhrasesList()
-                        val match = candidates.firstNotNullOfOrNull { WakeWordMatcher.match(it, phrases) }
-
-                        if (match != null && System.currentTimeMillis() - lastTriggerMs > 1500L) {
-                            lastTriggerMs = System.currentTimeMillis()
-                            _lastStatus.value = "Triggered by \"${match.matchedPhrase}\""
-                            AppLogger.info(
-                                "WakeWord",
-                                "Wake phrase matched: \"${match.matchedPhrase}\" (inline=${match.trailingCommand.isNotBlank()})."
-                            )
-                            // Immediately free SpeechRecognizer before firing active command capture
-                            _isPausedForActiveSession.value = true
-                            releaseRecognizerNow()
-
-                            if (match.trailingCommand.isNotBlank()) {
-                                TriggerCoordinator.fireDirectCommand(
-                                    context = this@WakeWordForegroundService,
-                                    preferences = app.preferences,
-                                    command = match.trailingCommand,
-                                    source = "wake_word:${match.matchedPhrase}"
-                                )
-                            } else {
-                                TriggerCoordinator.fireVoiceTrigger(
-                                    context = this@WakeWordForegroundService,
-                                    preferences = app.preferences,
-                                    source = "wake_word:${match.matchedPhrase}"
-                                )
-                            }
-                        } else {
-                            scheduleRestart(delayMs = 350L)
-                        }
-                    }
-
-                    override fun onEvent(eventType: Int, params: Bundle?) = Unit
-                })
-            }
-
+            ensurePassiveRecognizer(app)
             val listenIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -238,13 +280,14 @@ class WakeWordForegroundService : Service() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
             }
             recognizer?.startListening(listenIntent)
         }.onFailure { err ->
+            releaseRecognizerNow()
             AppLogger.warn("WakeWord", "Passive listen restart failed: ${err.message}")
-            scheduleRestart(delayMs = 1500L)
+            scheduleRestart(delayMs = 2500L)
         }
     }
 
@@ -305,6 +348,10 @@ class WakeWordForegroundService : Service() {
         private const val NOTIFICATION_ID = 4102
         const val ACTION_STOP = "com.assistant.gemini.ACTION_STOP_WAKE_WORD"
 
+        // Android 12+ (API 31+) SpeechRecognizer error constants
+        private const val ERROR_TOO_MANY_REQUESTS = 10
+        private const val ERROR_SERVER_DISCONNECTED = 11
+
         @Volatile
         private var activeInstance: WakeWordForegroundService? = null
         private val staticMainHandler = Handler(Looper.getMainLooper())
@@ -317,11 +364,6 @@ class WakeWordForegroundService : Service() {
 
         private val _isPausedForActiveSession = MutableStateFlow(false)
 
-        /**
-         * Immediately pauses passive wake listening, destroys its active SpeechRecognizer so
-         * Android's RecognitionService is freed, and invokes [onReleased] on the main thread once
-         * safe for active mic capture.
-         */
         fun pauseAndReleaseRecognizer(onReleased: () -> Unit) {
             _isPausedForActiveSession.value = true
             staticMainHandler.post {
@@ -329,7 +371,7 @@ class WakeWordForegroundService : Service() {
                 val releasedActive = instance?.releaseRecognizerNow() ?: false
                 if (releasedActive) {
                     AppLogger.info("WakeWord", "Released passive SpeechRecognizer for active mic handoff.")
-                    staticMainHandler.postDelayed({ onReleased() }, 240L)
+                    staticMainHandler.postDelayed({ onReleased() }, 360L)
                 } else {
                     onReleased()
                 }
@@ -339,7 +381,7 @@ class WakeWordForegroundService : Service() {
         fun resumeAfterActiveSession() {
             _isPausedForActiveSession.value = false
             staticMainHandler.post {
-                activeInstance?.scheduleRestart(450L)
+                activeInstance?.scheduleRestart(600L)
             }
         }
 

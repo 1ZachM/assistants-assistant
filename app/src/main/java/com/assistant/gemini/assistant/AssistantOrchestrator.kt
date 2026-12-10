@@ -1,9 +1,11 @@
 package com.assistant.gemini.assistant
 
+import com.assistant.gemini.accessibility.AssistantAccessibilityService
 import com.assistant.gemini.ai.AiReply
 import com.assistant.gemini.ai.AiRouterClient
 import com.assistant.gemini.ai.AiToolCall
 import com.assistant.gemini.ai.AiTurn
+import com.assistant.gemini.apps.InstalledAppsRepository
 import com.assistant.gemini.data.AppPreferences
 import com.assistant.gemini.diagnostics.AppLogger
 import com.assistant.gemini.gemini.AssistantTools
@@ -16,6 +18,8 @@ import com.assistant.gemini.voice.TurnOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 
 enum class ChatRole {
@@ -38,7 +42,8 @@ class AssistantOrchestrator(
     private val toolExecutor: ToolExecutor,
     private val ttsManager: TtsManager,
     private val taskerController: TaskerController,
-    private val porterController: PorterController
+    private val porterController: PorterController,
+    private val installedAppsRepository: InstalledAppsRepository
 ) {
     private val conversationHistory = mutableListOf<AiTurn>()
 
@@ -46,7 +51,7 @@ class AssistantOrchestrator(
         listOf(
             ChatEntry(
                 role = ChatRole.ASSISTANT,
-                text = "Ready. Tap the mic, use your trigger button, or say your wake phrase (e.g. \"okay Friday\"). Try Telegram, OsmAnd, Tasker tasks, or Porter controls."
+                text = "Ready. Tap the mic, use your trigger button, or say your wake phrase (e.g. \"okay Friday\"). Try Telegram, OsmAnd, Tasker tasks, Porter controls, or flashlight."
             )
         )
     )
@@ -58,11 +63,6 @@ class AssistantOrchestrator(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
-    /**
-     * Processes a user voice transcript (or typed command).
-     * Returns [TurnOutcome] telling the caller whether to immediately reopen the mic for
-     * Yes/No confirmation, reopen for conversational follow-up, or return to idle/wake-word mode.
-     */
     suspend fun handleUserInput(transcript: String): TurnOutcome {
         val cleaned = transcript.trim()
         if (cleaned.isEmpty()) return TurnOutcome(TurnFollowUpMode.NONE)
@@ -86,6 +86,7 @@ class AssistantOrchestrator(
 
                 ConfirmationDecision.CANCEL -> {
                     _pendingAction.value = null
+                    dropDanglingPendingToolCall()
                     val msg = "Okay, cancelled."
                     appendEntry(ChatEntry(role = ChatRole.ASSISTANT, text = msg))
                     speakIfEnabled(msg)
@@ -94,6 +95,7 @@ class AssistantOrchestrator(
 
                 ConfirmationDecision.OTHER -> {
                     _pendingAction.value = null
+                    dropDanglingPendingToolCall()
                     appendEntry(
                         ChatEntry(
                             role = ChatRole.TOOL,
@@ -118,6 +120,7 @@ class AssistantOrchestrator(
     suspend fun cancelPendingAction() {
         if (_pendingAction.value == null) return
         _pendingAction.value = null
+        dropDanglingPendingToolCall()
         val msg = "Cancelled."
         appendEntry(ChatEntry(role = ChatRole.ASSISTANT, text = msg))
         speakIfEnabled(msg)
@@ -141,17 +144,48 @@ class AssistantOrchestrator(
         porterAvailable = preferences.porterEnabled && porterController.uiState.value.isReady
     )
 
+    private fun resolveConfirmationOptions(call: AiToolCall): ConfirmationOptions {
+        val targetPkg: String? = when (call.name) {
+            AssistantTools.TOOL_OPEN_APP -> {
+                val appName = call.args["app_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                installedAppsRepository.resolvePackageForQuery(appName)?.first
+            }
+
+            AssistantTools.TOOL_SCREEN_ACTION -> {
+                AssistantAccessibilityService.currentPackage.value.ifBlank { null }
+            }
+
+            else -> null
+        }
+
+        return ConfirmationOptions(
+            telegramAutoRun = preferences.telegramAutoRunWithoutConfirmation,
+            porterAutoRun = preferences.porterAutoRunWithoutConfirmation,
+            taskerAutoRun = preferences.taskerAutoRunWithoutConfirmation,
+            osmandAutoRun = preferences.osmandAutoRunWithoutConfirmation,
+            targetAppAutoRun = preferences.isAutoRunAllowedForPackage(targetPkg)
+        )
+    }
+
     private suspend fun processWithAi(userText: String): TurnOutcome {
         _isBusy.value = true
         val executedTools = mutableListOf<String>()
+        val historyCheckpoint = conversationHistory.size
         try {
             conversationHistory.add(AiTurn.User(userText))
-            trimHistoryIfNeeded()
+            trimHistorySafely()
 
             val reply = aiClient.generate(
                 systemInstruction = buildSystemPrompt(),
                 history = conversationHistory.toList()
             )
+
+            if (reply is AiReply.Error) {
+                // Roll back the failed User turn so consecutive User turns never pile up
+                while (conversationHistory.size > historyCheckpoint && conversationHistory.lastOrNull() is AiTurn.User) {
+                    conversationHistory.removeAt(conversationHistory.lastIndex)
+                }
+            }
 
             return handleAiReply(
                 reply = reply,
@@ -198,9 +232,9 @@ class AssistantOrchestrator(
             }
 
             is AiReply.ToolCalls -> {
-                conversationHistory.add(AiTurn.AssistantToolCalls(reply.calls, reply.spokenText))
                 handleToolCalls(
                     calls = reply.calls,
+                    spokenText = reply.spokenText,
                     originalUtterance = originalUtterance,
                     remainingHops = remainingHops,
                     executedTools = executedTools
@@ -211,58 +245,68 @@ class AssistantOrchestrator(
 
     private suspend fun handleToolCalls(
         calls: List<AiToolCall>,
+        spokenText: String?,
         originalUtterance: String,
         remainingHops: Int,
         executedTools: MutableList<String>
     ): TurnOutcome {
+        // Check if any call in this batch needs confirmation BEFORE committing AssistantToolCalls
+        val firstNeedingConfirm = calls.firstOrNull { call ->
+            ConfirmationPolicy.requiresConfirmation(
+                toolCall = call,
+                originalUtterance = originalUtterance,
+                options = resolveConfirmationOptions(call)
+            )
+        }
+
+        if (firstNeedingConfirm != null) {
+            // Only record the single pending call so when confirmed, 1 call == 1 response cleanly
+            conversationHistory.add(AiTurn.AssistantToolCalls(listOf(firstNeedingConfirm), spokenText))
+            val pending = ConfirmationPolicy.buildPendingAction(firstNeedingConfirm)
+            _pendingAction.value = pending
+            appendEntry(
+                ChatEntry(
+                    role = ChatRole.ASSISTANT,
+                    text = pending.confirmationPrompt,
+                    badge = "Confirm?"
+                )
+            )
+            speakIfEnabled(pending.confirmationPrompt)
+            return if (preferences.autoListenForConfirmation) {
+                TurnOutcome(TurnFollowUpMode.AWAIT_CONFIRMATION)
+            } else {
+                TurnOutcome(TurnFollowUpMode.NONE)
+            }
+        }
+
+        // All calls execute immediately: record AssistantToolCalls followed by ALL matching ToolResults
+        conversationHistory.add(AiTurn.AssistantToolCalls(calls, spokenText))
+
         var needsFollowUp = false
         var hadToolError = false
         var lastSpokenSummary: String? = null
 
         for (call in calls) {
-            val requiresConfirm = ConfirmationPolicy.requiresConfirmation(
-                toolCall = call,
-                originalUtterance = originalUtterance,
-                porterRequireConfirmation = preferences.porterRequireConfirmation
-            )
-            if (requiresConfirm) {
-                val pending = ConfirmationPolicy.buildPendingAction(call)
-                _pendingAction.value = pending
-                appendEntry(
-                    ChatEntry(
-                        role = ChatRole.ASSISTANT,
-                        text = pending.confirmationPrompt,
-                        badge = "Confirm?"
-                    )
-                )
-                speakIfEnabled(pending.confirmationPrompt)
-                return if (preferences.autoListenForConfirmation) {
-                    TurnOutcome(TurnFollowUpMode.AWAIT_CONFIRMATION)
-                } else {
-                    TurnOutcome(TurnFollowUpMode.NONE)
-                }
+            executedTools += call.name
+            val result = toolExecutor.execute(call)
+            if (!result.success) {
+                hadToolError = true
+                AppLogger.warn("Tool:${call.name}", result.spokenSummary)
             } else {
-                executedTools += call.name
-                val result = toolExecutor.execute(call)
-                if (!result.success) {
-                    hadToolError = true
-                    AppLogger.warn("Tool:${call.name}", result.spokenSummary)
-                } else {
-                    AppLogger.info("Tool:${call.name}", result.spokenSummary)
-                }
-                conversationHistory.add(AiTurn.ToolResult(call.id, call.name, result.payload))
-                appendEntry(
-                    ChatEntry(
-                        role = if (result.success) ChatRole.TOOL else ChatRole.ERROR,
-                        text = result.spokenSummary,
-                        badge = call.name
-                    )
+                AppLogger.info("Tool:${call.name}", result.spokenSummary)
+            }
+            conversationHistory.add(AiTurn.ToolResult(call.id, call.name, result.payload))
+            appendEntry(
+                ChatEntry(
+                    role = if (result.success) ChatRole.TOOL else ChatRole.ERROR,
+                    text = result.spokenSummary,
+                    badge = call.name
                 )
-                if (result.feedBackToGemini) {
-                    needsFollowUp = true
-                } else {
-                    lastSpokenSummary = result.spokenSummary
-                }
+            )
+            if (result.feedBackToGemini) {
+                needsFollowUp = true
+            } else {
+                lastSpokenSummary = result.spokenSummary
             }
         }
 
@@ -300,9 +344,14 @@ class AssistantOrchestrator(
             } else {
                 AppLogger.info("Tool:${pending.toolCall.name}", result.spokenSummary)
             }
-            conversationHistory.add(
-                AiTurn.ToolResult(pending.toolCall.id, pending.toolCall.name, result.payload)
-            )
+
+            // Only append ToolResult if the preceding turn is actually its AssistantToolCalls
+            if (conversationHistory.lastOrNull() is AiTurn.AssistantToolCalls) {
+                conversationHistory.add(
+                    AiTurn.ToolResult(pending.toolCall.id, pending.toolCall.name, result.payload)
+                )
+            }
+
             appendEntry(
                 ChatEntry(
                     role = if (result.success) ChatRole.TOOL else ChatRole.ERROR,
@@ -310,7 +359,8 @@ class AssistantOrchestrator(
                     badge = pending.toolCall.name
                 )
             )
-            if (result.feedBackToGemini) {
+
+            if (result.feedBackToGemini && conversationHistory.lastOrNull() is AiTurn.ToolResult) {
                 val followUp = aiClient.generate(
                     systemInstruction = buildSystemPrompt(),
                     history = conversationHistory.toList()
@@ -329,6 +379,16 @@ class AssistantOrchestrator(
         }
     }
 
+    /**
+     * Removes any trailing unmatched AssistantToolCalls turn (and its preceding User turn if
+     * cancelled) so Gemini never receives a broken functionCall/functionResponse sequence.
+     */
+    private fun dropDanglingPendingToolCall() {
+        while (conversationHistory.lastOrNull() is AiTurn.AssistantToolCalls) {
+            conversationHistory.removeAt(conversationHistory.lastIndex)
+        }
+    }
+
     private suspend fun speakIfEnabled(text: String) {
         if (preferences.speakResponses) {
             ttsManager.speakAndAwait(text)
@@ -339,9 +399,19 @@ class AssistantOrchestrator(
         _entries.value = _entries.value + entry
     }
 
-    private fun trimHistoryIfNeeded() {
-        while (conversationHistory.size > 24) {
-            conversationHistory.removeAt(0)
+    /**
+     * Trims history ONLY at safe AiTurn.User boundaries so we never split a
+     * User -> AssistantToolCalls -> ToolResult sequence.
+     */
+    private fun trimHistorySafely() {
+        if (conversationHistory.size <= 24) return
+        val dropTarget = conversationHistory.size - 20
+        var safeStart = dropTarget
+        while (safeStart < conversationHistory.size && conversationHistory[safeStart] !is AiTurn.User) {
+            safeStart++
+        }
+        if (safeStart in 1 until conversationHistory.size) {
+            conversationHistory.subList(0, safeStart).clear()
         }
     }
 
