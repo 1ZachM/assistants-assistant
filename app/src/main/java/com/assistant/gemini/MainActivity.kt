@@ -74,8 +74,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val micGranted by hasMicPermission.collectAsState()
             val locGranted by hasLocationPermission.collectAsState()
+            val themeSettings by app.themeSettings.collectAsState()
 
-            AssistantTheme {
+            AssistantTheme(settings = themeSettings) {
                 AssistantRootScreen(
                     app = app,
                     hasMicPermission = micGranted,

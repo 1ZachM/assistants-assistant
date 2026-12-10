@@ -349,7 +349,7 @@ private fun AssistantHomeTab(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF3B2F12))
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
             ) {
                 Row(
                     modifier = Modifier
@@ -361,7 +361,7 @@ private fun AssistantHomeTab(
                     Text(
                         text = "${app.preferences.activeAiLabel()} API key needed",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.tertiary
+                        color = MaterialTheme.colorScheme.onTertiaryContainer
                     )
                     TextButton(onClick = onOpenSetupWizard) {
                         Text("Open Setup")
@@ -445,7 +445,7 @@ private fun AssistantHomeTab(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E3A5F))
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
@@ -619,6 +619,11 @@ private fun AssistantHomeTab(
                     },
                     label = "micBg"
                 )
+                val micTint = when {
+                    isListening && isFollowUpListening -> MaterialTheme.colorScheme.onSecondary
+                    isListening -> MaterialTheme.colorScheme.onError
+                    else -> MaterialTheme.colorScheme.onPrimary
+                }
                 FloatingActionButton(
                     onClick = onMicClick,
                     containerColor = micBg,
@@ -627,7 +632,7 @@ private fun AssistantHomeTab(
                     Icon(
                         painter = painterResource(if (isListening) R.drawable.ic_stop else R.drawable.ic_mic),
                         contentDescription = if (isListening) "Stop listening" else "Start voice command",
-                        tint = Color.Black
+                        tint = micTint
                     )
                 }
             }
@@ -641,8 +646,14 @@ private fun ChatBubble(entry: ChatEntry) {
     val containerColor = when (entry.role) {
         ChatRole.USER -> MaterialTheme.colorScheme.primaryContainer
         ChatRole.ASSISTANT -> MaterialTheme.colorScheme.surface
-        ChatRole.TOOL -> Color(0xFF14332B)
-        ChatRole.ERROR -> Color(0xFF451A1A)
+        ChatRole.TOOL -> MaterialTheme.colorScheme.secondaryContainer
+        ChatRole.ERROR -> MaterialTheme.colorScheme.errorContainer
+    }
+    val textColor = when (entry.role) {
+        ChatRole.USER -> MaterialTheme.colorScheme.onPrimaryContainer
+        ChatRole.ASSISTANT -> MaterialTheme.colorScheme.onSurface
+        ChatRole.TOOL -> MaterialTheme.colorScheme.onSecondaryContainer
+        ChatRole.ERROR -> MaterialTheme.colorScheme.onErrorContainer
     }
 
     Row(
@@ -667,7 +678,7 @@ private fun ChatBubble(entry: ChatEntry) {
                 Text(
                     text = entry.text,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = textColor
                 )
             }
         }
@@ -776,6 +787,9 @@ private fun SettingsTab(
                 }
             }
         }
+
+        // Appearance: Theme Mode, OLED Black & Custom Accent Color Picker
+        AppearanceAndThemeCard(app = app)
 
         // 2. Triggers: Hardware Button & Customizable Voice Wake Phrase
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {

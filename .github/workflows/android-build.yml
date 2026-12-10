@@ -51,14 +51,14 @@ jobs:
           if [ -n "$SIGNING_KEYSTORE_PATH" ]; then
             ./gradlew assembleRelease
             APK_SRC="app/build/outputs/apk/release/app-release.apk"
-            VARIANT="release"
+            TAG_OR_SHA="${GITHUB_REF_NAME:-dev}"
+            APK_OUT="assistants-assistant-${TAG_OR_SHA}-arm64.apk"
           else
             ./gradlew assembleDebug
             APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
-            VARIANT="debug"
+            TAG_OR_SHA="${GITHUB_REF_NAME:-dev}"
+            APK_OUT="assistants-assistant-${TAG_OR_SHA}-arm64-debug.apk"
           fi
-          TAG_OR_SHA="${GITHUB_REF_NAME:-dev}"
-          APK_OUT="assistants-assistant-${TAG_OR_SHA}-arm64-${VARIANT}.apk"
           cp "$APK_SRC" "$APK_OUT"
           echo "apk_file=$APK_OUT" >> "$GITHUB_OUTPUT"
           ls -lh "$APK_OUT"

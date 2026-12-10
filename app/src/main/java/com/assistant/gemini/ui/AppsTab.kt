@@ -250,7 +250,11 @@ private fun AppConfigCard(
 
     Card(
         colors = CardDefaults.cardColors(
-            containerColor = if (cfg.enabled) Color(0xFF172636) else MaterialTheme.colorScheme.surface
+            containerColor = if (cfg.enabled) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
         ),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth()

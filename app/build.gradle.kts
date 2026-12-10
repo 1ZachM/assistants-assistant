@@ -13,8 +13,8 @@ android {
         applicationId = "com.assistant.gemini"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -33,14 +33,19 @@ android {
                 storePassword = System.getenv("SIGNING_KEYSTORE_PASSWORD") ?: ""
                 keyAlias = System.getenv("SIGNING_KEY_ALIAS") ?: ""
                 keyPassword = System.getenv("SIGNING_KEY_PASSWORD") ?: ""
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // Keep R8 off under AGP 8.5 + Kotlin 2.2 so Kotlin 2.2 metadata, Porter SDK, and
+            // kotlinx.serialization stay 100% intact while still producing a signed release APK.
+            isMinifyEnabled = false
+            isShrinkResources = false
             signingConfigs.findByName("release")?.let { signingConfig = it }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

@@ -39,8 +39,12 @@ An Android Kotlin + Jetpack Compose voice assistant powered by **Android Speech-
    - **Telegram** (in **Settings → Telegram & Accessibility**): TDLib direct API + Android `AccessibilityService` UI fallback.
    - **OsmAnd:** Official `osmand.api://navigate_search` & `osmand.api://navigate` with `geo:` fallback and voice navigation controls (`stop`, `pause`, `resume`, `mute`, `unmute`).
 
-8. **Compact `arm64-v8a` APK & GitHub Release Updates**
-   - Packages only `arm64-v8a` native binaries (~33 MB debug APK).
+8. **Theme Picker, Pure OLED Black & Custom Color Picker**
+   - Switch live between **System**, **Dark**, **OLED Black** (`#000000`), and **Light** themes in **Settings → Appearance, Theme & Colors**, plus a dedicated **Pure OLED Black** toggle.
+   - Choose from 10 accent color presets or dial in any custom accent with the **HSV + Hex color picker** (with automatic WCAG text contrast).
+
+9. **Compact `arm64-v8a` Signed Release APK & GitHub Updates**
+   - Packages only `arm64-v8a` native binaries into a consistently signed release APK (`assistants-assistant-vX.Y.Z-arm64.apk`) for seamless in-place upgrades.
    - **GitHub Actions CI (`.github/workflows/android-build.yml`)** runs unit tests, builds an APK artifact on every push, and publishes a **GitHub Release** with the APK attached whenever a `v*` tag is pushed.
    - **In-app Updater:** **Settings → App Updates (GitHub) → Check for Updates** downloads newer releases directly on your phone.
 

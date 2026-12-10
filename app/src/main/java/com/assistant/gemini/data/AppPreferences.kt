@@ -127,6 +127,31 @@ class AppPreferences(context: Context) {
             .putInt(KEY_CONVERSATION_TIMEOUT_SEC, value.coerceIn(0, 60))
             .apply()
 
+    // --- Appearance & Theme ---
+
+    var themeMode: com.assistant.gemini.ui.AppThemeMode
+        get() {
+            val raw = prefs.getString(KEY_THEME_MODE, com.assistant.gemini.ui.AppThemeMode.DARK.name)
+            return runCatching { com.assistant.gemini.ui.AppThemeMode.valueOf(raw ?: "") }
+                .getOrDefault(com.assistant.gemini.ui.AppThemeMode.DARK)
+        }
+        set(value) = prefs.edit().putString(KEY_THEME_MODE, value.name).apply()
+
+    var oledBlackEnabled: Boolean
+        get() = prefs.getBoolean(KEY_OLED_BLACK_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_OLED_BLACK_ENABLED, value).apply()
+
+    var accentColorArgb: Long
+        get() = prefs.getLong(KEY_ACCENT_COLOR_ARGB, DEFAULT_ACCENT_COLOR_ARGB)
+        set(value) = prefs.edit().putLong(KEY_ACCENT_COLOR_ARGB, value).apply()
+
+    fun currentThemeSettings(): com.assistant.gemini.ui.ThemeSettings =
+        com.assistant.gemini.ui.ThemeSettings(
+            themeMode = themeMode,
+            oledBlackEnabled = oledBlackEnabled,
+            accentArgb = accentColorArgb
+        )
+
     var onboardingCompleted: Boolean
         get() = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
         set(value) = prefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, value).apply()
@@ -213,6 +238,7 @@ class AppPreferences(context: Context) {
         const val DEFAULT_TTS_SPEECH_RATE = 1.0f
         const val DEFAULT_TTS_PITCH = 1.0f
         const val DEFAULT_CONVERSATION_TIMEOUT_SEC = 8
+        const val DEFAULT_ACCENT_COLOR_ARGB = 0xFF38BDF8L
 
         val CONVERSATION_TIMEOUT_PRESETS = listOf(0, 5, 8, 12, 15, 20, 30)
 
@@ -271,5 +297,8 @@ class AppPreferences(context: Context) {
         private const val KEY_PORTER_ENABLED = "porter_enabled"
         private const val KEY_PORTER_CONFIRM = "porter_confirm"
         private const val KEY_APP_CONFIGS_JSON = "app_configs_json"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_OLED_BLACK_ENABLED = "oled_black_enabled"
+        private const val KEY_ACCENT_COLOR_ARGB = "accent_color_argb"
     }
 }

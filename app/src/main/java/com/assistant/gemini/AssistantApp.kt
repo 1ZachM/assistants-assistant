@@ -56,10 +56,14 @@ class AssistantApp : Application() {
     lateinit var updateChecker: UpdateChecker
         private set
 
+    private val _themeSettings = kotlinx.coroutines.flow.MutableStateFlow(com.assistant.gemini.ui.ThemeSettings())
+    val themeSettings: kotlinx.coroutines.flow.StateFlow<com.assistant.gemini.ui.ThemeSettings> = _themeSettings
+
     override fun onCreate() {
         super.onCreate()
         com.assistant.gemini.diagnostics.AppLogger.init(this)
         preferences = AppPreferences(this)
+        _themeSettings.value = preferences.currentThemeSettings()
         ttsManager = TtsManager(this, preferences)
         speechManager = SpeechRecognizerManager(this)
         tdLibManager = TdLibTelegramManager(this)
@@ -98,6 +102,13 @@ class AssistantApp : Application() {
 
         // Auto-start hands-free wake word listener if enabled and mic permission is already granted
         syncWakeWordService()
+    }
+
+    fun updateThemeSettings(settings: com.assistant.gemini.ui.ThemeSettings) {
+        preferences.themeMode = settings.themeMode
+        preferences.oledBlackEnabled = settings.oledBlackEnabled
+        preferences.accentColorArgb = settings.accentArgb
+        _themeSettings.value = settings
     }
 
     fun syncWakeWordService() {
