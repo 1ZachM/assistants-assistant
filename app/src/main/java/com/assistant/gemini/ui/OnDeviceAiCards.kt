@@ -197,6 +197,8 @@ fun OfflineModelSettingsSection(app: AssistantApp) {
     var backendMode by remember {
         mutableStateOf(OfflineBackendMode.fromPref(app.preferences.offlineBackendPreference))
     }
+    var hfToken by remember { mutableStateOf(app.preferences.huggingFaceToken) }
+    var showHfTokenField by remember { mutableStateOf(app.preferences.huggingFaceToken.isNotBlank()) }
     var localNotice by remember { mutableStateOf<String?>(null) }
 
     val importPickerLauncher = rememberLauncherForActivityResult(
@@ -269,6 +271,32 @@ fun OfflineModelSettingsSection(app: AssistantApp) {
                     label = { Text(mode.label) }
                 )
             }
+        }
+
+        // Optional Hugging Face Bearer token for gated downloads
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Optional Hugging Face Token (gated models)",
+                style = MaterialTheme.typography.labelMedium
+            )
+            TextButton(onClick = { showHfTokenField = !showHfTokenField }) {
+                Text(if (showHfTokenField) "Hide" else "Configure")
+            }
+        }
+        if (showHfTokenField) {
+            SecretTextField(
+                value = hfToken,
+                onValueChange = {
+                    hfToken = it
+                    app.preferences.huggingFaceToken = it
+                },
+                label = "Hugging Face Bearer Token (hf_...)",
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
         // Engine warm-up / unload / import controls

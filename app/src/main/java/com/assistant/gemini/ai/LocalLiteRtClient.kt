@@ -34,7 +34,8 @@ data class LocalEngineUiState(
  */
 class LocalLiteRtClient(
     private val preferences: AppPreferences,
-    private val modelManager: OfflineModelManager
+    private val modelManager: OfflineModelManager,
+    private val actionTools: AssistantActionTools? = null
 ) {
     private val engineDispatcher = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "LiteRtLmEngineThread").apply { isDaemon = true }
@@ -68,13 +69,33 @@ class LocalLiteRtClient(
         )
     }
 
+    /**
+     * Lightweight raw text generation (no tool schemas) used for background memory extraction.
+     */
+    suspend fun generateRawText(
+        systemPrompt: String,
+        userPrompt: String
+    ): String? = withContext(engineDispatcher) {
+        val activeEngine = engine ?: return@withContext null
+        runCatching {
+            val config = ConversationConfig(
+                systemInstruction = Contents.of(systemPrompt),
+                samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.1),
+                thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
+            )
+            activeEngine.createConversation(config).use { conversation ->
+                conversation.sendMessage(userPrompt).toString()
+            }
+        }.getOrNull()
+    }
+
     suspend fun generate(
         systemInstruction: String,
         history: List<AiTurn>
     ): AiReply = withContext(engineDispatcher) {
         val modelFile = modelManager.getSelectedModelFile()
             ?: return@withContext AiReply.Error(
-                "No offline model downloaded yet. Open Settings → AI Provider → Offline Model to download Qwen3 or Gemma 4 (or import a .litertlm file)."
+                "No offline model downloaded yet. Open Settings → AI Provider → Offline Model to download Gemma 4 E4B/E2B or Qwen3 (or import a .litertlm file)."
             )
 
         val backendPref = OfflineBackendMode.fromPref(preferences.offlineBackendPreference)
@@ -99,15 +120,30 @@ class LocalLiteRtClient(
             return@withContext AiReply.Error("No input message to send to offline model.")
         }
 
+        // Only pass native LiteRT-LM ToolSet when a Gemma 4 model is active AND the user explicitly
+        // asked for a memory action (keeps OsmAnd/Telegram under our ConfirmationPolicy guardrails!)
+        val isGemma4 = modelFile.name.contains("gemma-4", ignoreCase = true)
+        val nativeTools = if (isGemma4 && actionTools != null &&
+            OnDeviceToolProtocol.detectCandidateTools(effectiveUserIntent).any {
+                it == com.assistant.gemini.gemini.AssistantTools.TOOL_SAVE_MEMORY ||
+                    it == com.assistant.gemini.gemini.AssistantTools.TOOL_LOOKUP_MEMORY
+            }
+        ) {
+            listOf(com.google.ai.edge.litertlm.tool(actionTools))
+        } else {
+            emptyList()
+        }
+
         return@withContext try {
             val config = ConversationConfig(
                 systemInstruction = Contents.of(compactSystem),
+                tools = nativeTools,
                 samplerConfig = SamplerConfig(
-                    topK = 40,
+                    topK = 20,
                     topP = 0.95,
                     temperature = 0.4
                 ),
-                thinkingConfig = ThinkingConfig(enableThinking = false)
+                thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
             )
             val replyText = activeEngine.createConversation(config).use { conversation ->
                 val message = conversation.sendMessage(userPrompt)
@@ -141,8 +177,8 @@ class LocalLiteRtClient(
             val cpuEngine = initializeEngineWithBackendLocked(modelFile, Backend.CPU(), "cpu", "CPU")
             val config = ConversationConfig(
                 systemInstruction = Contents.of(compactSystem),
-                samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.4),
-                thinkingConfig = ThinkingConfig(enableThinking = false)
+                samplerConfig = SamplerConfig(topK = 20, topP = 0.95, temperature = 0.4),
+                thinkingConfig = ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
             )
             val replyText = cpuEngine.createConversation(config).use { conversation ->
                 conversation.sendMessage(userPrompt).toString()

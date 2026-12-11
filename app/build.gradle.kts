@@ -3,6 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
+    id("com.google.devtools.ksp")
 }
 
 android {
@@ -13,8 +14,8 @@ android {
         applicationId = "com.assistant.gemini"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.5.1"
+        versionCode = 8
+        versionName = "1.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -42,8 +43,9 @@ android {
 
     buildTypes {
         release {
-            // Keep R8 off under AGP 8.5 + Kotlin 2.2 so Kotlin 2.2 metadata, Porter SDK, and
-            // kotlinx.serialization stay 100% intact while still producing a signed release APK.
+            // Keep R8 off under AGP 8.7 + Kotlin 2.4 so Kotlin metadata, Porter SDK, LiteRT-LM,
+            // Room, Google Drive client, and kotlinx.serialization stay 100% intact while
+            // still producing a signed release APK.
             isMinifyEnabled = false
             isShrinkResources = false
             signingConfigs.findByName("release")?.let { signingConfig = it }
@@ -66,7 +68,15 @@ android {
 
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/DEPENDENCIES",
+                "/META-INF/LICENSE",
+                "/META-INF/LICENSE.txt",
+                "/META-INF/NOTICE",
+                "/META-INF/NOTICE.txt",
+                "/META-INF/INDEX.LIST"
+            )
         }
     }
 }
@@ -86,6 +96,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
     implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.documentfile:documentfile:1.0.1")
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -95,15 +106,38 @@ dependencies {
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Networking + JSON for Gemini REST API & model downloads
+    // Networking + JSON for Gemini REST API, Nextcloud WebDAV & model downloads
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
     // On-device AI: Gemini Nano (Pixel 9+ / AICore via ML Kit GenAI Prompt API)
     implementation("com.google.mlkit:genai-prompt:1.0.0")
 
-    // On-device AI: Downloadable offline open-weight LLMs (Gemma 4, Qwen3) via LiteRT-LM
+    // On-device AI: Downloadable offline open-weight LLMs (Gemma 4 E4B/E2B, Qwen3) via LiteRT-LM
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
+
+    // Persistent Local Learning Memory Database (Room SQLite, TRUNCATE single-file journal mode)
+    val roomVersion = "2.7.1"
+    implementation("androidx.room:room-runtime:$roomVersion")
+    implementation("androidx.room:room-ktx:$roomVersion")
+    ksp("androidx.room:room-compiler:$roomVersion")
+
+    // Background Auto-Backup scheduling (WorkManager)
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
+
+    // Google Sign-In & Google Drive REST API v3 (visible AssistantBackups/MemoryDatabase/ sync)
+    implementation("com.google.android.gms:play-services-auth:21.3.0")
+    implementation("com.google.api-client:google-api-client-android:2.7.2") {
+        exclude(group = "org.apache.httpcomponents")
+        exclude(group = "com.google.guava", module = "guava-jdk5")
+    }
+    implementation("com.google.http-client:google-http-client-gson:1.45.3") {
+        exclude(group = "org.apache.httpcomponents")
+    }
+    implementation("com.google.apis:google-api-services-drive:v3-rev20241027-2.0.0") {
+        exclude(group = "org.apache.httpcomponents")
+        exclude(group = "com.google.guava", module = "guava-jdk5")
+    }
 
     // TDLib prebuilt Android AAR + Kotlin Coroutines wrapper (all 4 ABIs)
     implementation("io.github.tdlib-android:core:0.1.1")

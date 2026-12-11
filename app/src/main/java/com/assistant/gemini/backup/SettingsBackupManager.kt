@@ -1,0 +1,389 @@
+package com.assistant.gemini.backup
+
+import android.content.Context
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import com.assistant.gemini.ai.AiProvider
+import com.assistant.gemini.data.AppInteractionConfig
+import com.assistant.gemini.data.AppPreferences
+import com.assistant.gemini.data.ButtonTriggerType
+import com.assistant.gemini.data.TelegramDeliveryMode
+import com.assistant.gemini.diagnostics.AppLogger
+import com.assistant.gemini.sync.DriveMemorySyncManager
+import com.assistant.gemini.ui.AppThemeMode
+import com.assistant.gemini.ui.ThemeSettings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import okhttp3.Credentials
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+@Serializable
+data class SettingsBackupPayload(
+    val formatVersion: Int = 1,
+    val createdAtIso: String,
+    val includesSecrets: Boolean = false,
+    val aiProvider: String = AiProvider.GEMINI.name,
+    val geminiModel: String = AppPreferences.DEFAULT_GEMINI_MODEL,
+    val openRouterModel: String = AppPreferences.DEFAULT_OPENROUTER_MODEL,
+    val offlineSelectedModelId: String = AppPreferences.DEFAULT_OFFLINE_MODEL_ID,
+    val offlineBackendPreference: String = "auto",
+    val telegramMode: String = TelegramDeliveryMode.AUTO.name,
+    val osmandDefaultProfile: String = "car",
+    val autoListenForConfirmation: Boolean = true,
+    val speakResponses: Boolean = true,
+    val ttsSpeechRate: Float = AppPreferences.DEFAULT_TTS_SPEECH_RATE,
+    val ttsPitch: Float = AppPreferences.DEFAULT_TTS_PITCH,
+    val ttsVoiceName: String = "",
+    val conversationModeEnabled: Boolean = true,
+    val conversationFollowUpTimeoutSec: Int = AppPreferences.DEFAULT_CONVERSATION_TIMEOUT_SEC,
+    val themeMode: String = AppThemeMode.DARK.name,
+    val oledBlackEnabled: Boolean = false,
+    val accentColorArgb: Long = AppPreferences.DEFAULT_ACCENT_COLOR_ARGB,
+    val githubRepo: String = AppPreferences.DEFAULT_GITHUB_REPO,
+    val buttonTriggerType: String = ButtonTriggerType.DOUBLE_TAP_VOLUME_UP.name,
+    val wakeWordEnabled: Boolean = false,
+    val wakePhrasesRaw: String = AppPreferences.DEFAULT_WAKE_PHRASES,
+    val triggerHapticFeedback: Boolean = true,
+    val taskerEnabled: Boolean = true,
+    val porterEnabled: Boolean = true,
+    val porterAutoRunWithoutConfirmation: Boolean = true,
+    val taskerAutoRunWithoutConfirmation: Boolean = true,
+    val telegramAutoRunWithoutConfirmation: Boolean = false,
+    val osmandAutoRunWithoutConfirmation: Boolean = true,
+    val memoryAutoLearnEnabled: Boolean = true,
+    val memoryPromptInjectionEnabled: Boolean = true,
+    val driveMemorySubfolder: String = "",
+    val driveAutoBackupMemory: Boolean = false,
+    val appConfigs: Map<String, AppInteractionConfig> = emptyMap(),
+    // Optional secrets (populated only when user opts in)
+    val geminiApiKey: String? = null,
+    val openRouterApiKey: String? = null,
+    val huggingFaceToken: String? = null,
+    val telegramApiId: Int? = null,
+    val telegramApiHash: String? = null
+)
+
+/**
+ * Backup & restore manager for App Settings and Per-App Configurations.
+ *
+ * Completely separate from the Room AI Learning Memory DB (`assistant_memory.db`).
+ * Supports:
+ * 1. Local Storage & Cloud Providers via Android Storage Access Framework (Google Drive,
+ *    Nextcloud app, MEGA, OneDrive, Proton Drive, Syncthing, SD card, etc.).
+ * 2. Persistent SAF backup folder for one-tap saves.
+ * 3. Direct Nextcloud / WebDAV upload & download over HTTPS.
+ * 4. Optional Google Drive upload to `AssistantBackups/SettingsBackups/`.
+ */
+class SettingsBackupManager(
+    private val context: Context,
+    private val preferences: AppPreferences,
+    private val onThemeRestored: (ThemeSettings) -> Unit
+) {
+    private val json = Json {
+        prettyPrint = true
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    fun buildPayload(includeSecrets: Boolean): SettingsBackupPayload {
+        val stamp = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
+        return SettingsBackupPayload(
+            createdAtIso = stamp,
+            includesSecrets = includeSecrets,
+            aiProvider = preferences.aiProvider.name,
+            geminiModel = preferences.geminiModel,
+            openRouterModel = preferences.openRouterModel,
+            offlineSelectedModelId = preferences.offlineSelectedModelId,
+            offlineBackendPreference = preferences.offlineBackendPreference,
+            telegramMode = preferences.telegramMode.name,
+            osmandDefaultProfile = preferences.osmandDefaultProfile,
+            autoListenForConfirmation = preferences.autoListenForConfirmation,
+            speakResponses = preferences.speakResponses,
+            ttsSpeechRate = preferences.ttsSpeechRate,
+            ttsPitch = preferences.ttsPitch,
+            ttsVoiceName = preferences.ttsVoiceName,
+            conversationModeEnabled = preferences.conversationModeEnabled,
+            conversationFollowUpTimeoutSec = preferences.conversationFollowUpTimeoutSec,
+            themeMode = preferences.themeMode.name,
+            oledBlackEnabled = preferences.oledBlackEnabled,
+            accentColorArgb = preferences.accentColorArgb,
+            githubRepo = preferences.githubRepo,
+            buttonTriggerType = preferences.buttonTriggerType.name,
+            wakeWordEnabled = preferences.wakeWordEnabled,
+            wakePhrasesRaw = preferences.wakePhrasesRaw,
+            triggerHapticFeedback = preferences.triggerHapticFeedback,
+            taskerEnabled = preferences.taskerEnabled,
+            porterEnabled = preferences.porterEnabled,
+            porterAutoRunWithoutConfirmation = preferences.porterAutoRunWithoutConfirmation,
+            taskerAutoRunWithoutConfirmation = preferences.taskerAutoRunWithoutConfirmation,
+            telegramAutoRunWithoutConfirmation = preferences.telegramAutoRunWithoutConfirmation,
+            osmandAutoRunWithoutConfirmation = preferences.osmandAutoRunWithoutConfirmation,
+            memoryAutoLearnEnabled = preferences.memoryAutoLearnEnabled,
+            memoryPromptInjectionEnabled = preferences.memoryPromptInjectionEnabled,
+            driveMemorySubfolder = preferences.driveMemorySubfolder,
+            driveAutoBackupMemory = preferences.driveAutoBackupMemory,
+            appConfigs = preferences.getAppConfigs(),
+            geminiApiKey = if (includeSecrets) preferences.geminiApiKey else null,
+            openRouterApiKey = if (includeSecrets) preferences.openRouterApiKey else null,
+            huggingFaceToken = if (includeSecrets) preferences.huggingFaceToken else null,
+            telegramApiId = if (includeSecrets) preferences.telegramApiId else null,
+            telegramApiHash = if (includeSecrets) preferences.telegramApiHash else null
+        )
+    }
+
+    fun serializeBackup(includeSecrets: Boolean, passphrase: String = ""): String {
+        val rawJson = json.encodeToString(buildPayload(includeSecrets))
+        return if (passphrase.isNotBlank()) {
+            SettingsBackupCrypto.encrypt(rawJson, passphrase)
+        } else {
+            rawJson
+        }
+    }
+
+    fun deserializeAndApply(rawContent: String, passphrase: String = ""): Result<String> = runCatching {
+        val decodedJson = if (SettingsBackupCrypto.isEncryptedPayload(rawContent)) {
+            SettingsBackupCrypto.decrypt(rawContent, passphrase)
+        } else {
+            rawContent.trim()
+        }
+        val payload = json.decodeFromString<SettingsBackupPayload>(decodedJson)
+        applyPayload(payload)
+        val secretNote = if (payload.includesSecrets) " (including API keys & Telegram credentials)" else " (settings & per-app configs; existing API keys preserved)"
+        "Restored backup from ${payload.createdAtIso}$secretNote."
+    }
+
+    private fun applyPayload(p: SettingsBackupPayload) {
+        runCatching { AiProvider.valueOf(p.aiProvider) }.getOrNull()?.let { preferences.aiProvider = it }
+        preferences.geminiModel = p.geminiModel
+        preferences.openRouterModel = p.openRouterModel
+        preferences.offlineSelectedModelId = p.offlineSelectedModelId
+        preferences.offlineBackendPreference = p.offlineBackendPreference
+        runCatching { TelegramDeliveryMode.valueOf(p.telegramMode) }.getOrNull()?.let { preferences.telegramMode = it }
+        preferences.osmandDefaultProfile = p.osmandDefaultProfile
+        preferences.autoListenForConfirmation = p.autoListenForConfirmation
+        preferences.speakResponses = p.speakResponses
+        preferences.ttsSpeechRate = p.ttsSpeechRate
+        preferences.ttsPitch = p.ttsPitch
+        preferences.ttsVoiceName = p.ttsVoiceName
+        preferences.conversationModeEnabled = p.conversationModeEnabled
+        preferences.conversationFollowUpTimeoutSec = p.conversationFollowUpTimeoutSec
+        val themeMode = runCatching { AppThemeMode.valueOf(p.themeMode) }.getOrDefault(AppThemeMode.DARK)
+        preferences.themeMode = themeMode
+        preferences.oledBlackEnabled = p.oledBlackEnabled
+        preferences.accentColorArgb = p.accentColorArgb
+        onThemeRestored(ThemeSettings(themeMode, p.oledBlackEnabled, p.accentColorArgb))
+        preferences.githubRepo = p.githubRepo
+        runCatching { ButtonTriggerType.valueOf(p.buttonTriggerType) }.getOrNull()?.let { preferences.buttonTriggerType = it }
+        preferences.wakeWordEnabled = p.wakeWordEnabled
+        preferences.wakePhrasesRaw = p.wakePhrasesRaw
+        preferences.triggerHapticFeedback = p.triggerHapticFeedback
+        preferences.taskerEnabled = p.taskerEnabled
+        preferences.porterEnabled = p.porterEnabled
+        preferences.porterAutoRunWithoutConfirmation = p.porterAutoRunWithoutConfirmation
+        preferences.taskerAutoRunWithoutConfirmation = p.taskerAutoRunWithoutConfirmation
+        preferences.telegramAutoRunWithoutConfirmation = p.telegramAutoRunWithoutConfirmation
+        preferences.osmandAutoRunWithoutConfirmation = p.osmandAutoRunWithoutConfirmation
+        preferences.memoryAutoLearnEnabled = p.memoryAutoLearnEnabled
+        preferences.memoryPromptInjectionEnabled = p.memoryPromptInjectionEnabled
+        preferences.driveMemorySubfolder = p.driveMemorySubfolder
+        preferences.driveAutoBackupMemory = p.driveAutoBackupMemory
+        preferences.replaceAllAppConfigs(p.appConfigs)
+
+        if (p.includesSecrets) {
+            p.geminiApiKey?.let { preferences.geminiApiKey = it }
+            p.openRouterApiKey?.let { preferences.openRouterApiKey = it }
+            p.huggingFaceToken?.let { preferences.huggingFaceToken = it }
+            p.telegramApiId?.let { if (it > 0) preferences.telegramApiId = it }
+            p.telegramApiHash?.let { preferences.telegramApiHash = it }
+        }
+    }
+
+    suspend fun exportToUri(
+        uri: Uri,
+        includeSecrets: Boolean,
+        passphrase: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val content = serializeBackup(includeSecrets, passphrase)
+            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+                out.flush()
+            } ?: throw IllegalStateException("Could not open selected destination for writing.")
+
+            val encryptedLabel = if (passphrase.isNotBlank()) "AES-256 encrypted" else "plain JSON"
+            val summary = "Saved $encryptedLabel settings backup (${content.length} bytes)."
+            preferences.lastSettingsBackupSummary = summary
+            AppLogger.info("SettingsBackup", summary)
+            summary
+        }.onFailure { err ->
+            AppLogger.error("SettingsBackup", "Export failed: ${err.message}", err)
+        }
+    }
+
+    suspend fun importFromUri(uri: Uri, passphrase: String = ""): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val raw = context.contentResolver.openInputStream(uri)?.use { input ->
+                    input.readBytes().toString(Charsets.UTF_8)
+                } ?: throw IllegalStateException("Could not read selected backup file.")
+                val res = deserializeAndApply(raw, passphrase).getOrThrow()
+                AppLogger.info("SettingsBackup", res)
+                res
+            }.onFailure { err ->
+                AppLogger.error("SettingsBackup", "Import failed: ${err.message}", err)
+            }
+        }
+
+    suspend fun quickBackupToSavedFolder(
+        includeSecrets: Boolean,
+        passphrase: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val treeStr = preferences.settingsBackupSafTreeUri
+            require(treeStr.isNotBlank()) { "Choose a backup folder first." }
+            val treeUri = Uri.parse(treeStr)
+            val folder = DocumentFile.fromTreeUri(context, treeUri)
+                ?: throw IllegalStateException("Saved backup folder is no longer accessible. Pick it again.")
+            val fileName = defaultBackupFileName(encrypted = passphrase.isNotBlank())
+            val mime = if (passphrase.isNotBlank()) "application/octet-stream" else "application/json"
+            val created = folder.createFile(mime, fileName)
+                ?: throw IllegalStateException("Could not create $fileName in selected folder.")
+            exportToUri(created.uri, includeSecrets, passphrase).getOrThrow()
+            val summary = "Saved $fileName to ${folder.name ?: "selected folder"}."
+            preferences.lastSettingsBackupSummary = summary
+            summary
+        }
+    }
+
+    suspend fun uploadToNextcloudWebDav(
+        includeSecrets: Boolean,
+        passphrase: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val baseUrl = preferences.webDavUrl.trim().trimEnd('/')
+            require(baseUrl.startsWith("http://") || baseUrl.startsWith("https://")) {
+                "Enter a valid Nextcloud / WebDAV URL (e.g. https://cloud.example.com/remote.php/dav/files/user)."
+            }
+            val user = preferences.webDavUsername.trim()
+            val pass = preferences.webDavPassword
+            require(user.isNotBlank() && pass.isNotBlank()) {
+                "Enter your Nextcloud / WebDAV username and app password."
+            }
+
+            val authHeader = Credentials.basic(user, pass)
+            val folderPath = preferences.webDavFolderPath.trim('/')
+            // Ensure nested folder path exists via MKCOL (ignore 405 Method Not Allowed if already exists)
+            if (folderPath.isNotEmpty()) {
+                var running = baseUrl
+                for (segment in folderPath.split('/').filter { it.isNotBlank() }) {
+                    running = "$running/$segment"
+                    val mkcol = Request.Builder()
+                        .url(running)
+                        .method("MKCOL", ByteArray(0).toRequestBody(null))
+                        .header("Authorization", authHeader)
+                        .build()
+                    runCatching { httpClient.newCall(mkcol).execute().close() }
+                }
+            }
+
+            val payload = serializeBackup(includeSecrets, passphrase)
+            val targetBase = if (folderPath.isNotEmpty()) "$baseUrl/$folderPath" else baseUrl
+            val latestUrl = "$targetBase/$WEBDAV_LATEST_NAME"
+            val req = Request.Builder()
+                .url(latestUrl)
+                .put(payload.toByteArray(Charsets.UTF_8).toRequestBody("application/octet-stream".toMediaType()))
+                .header("Authorization", authHeader)
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("WebDAV upload failed with HTTP ${resp.code}: ${resp.message}")
+                }
+            }
+            val summary = "Uploaded settings backup to Nextcloud/WebDAV ($folderPath/$WEBDAV_LATEST_NAME)."
+            preferences.lastSettingsBackupSummary = summary
+            AppLogger.info("SettingsBackup", summary)
+            summary
+        }.onFailure { err ->
+            AppLogger.error("SettingsBackup", "WebDAV upload failed: ${err.message}", err)
+        }
+    }
+
+    suspend fun downloadFromNextcloudWebDav(passphrase: String = ""): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val baseUrl = preferences.webDavUrl.trim().trimEnd('/')
+                require(baseUrl.startsWith("http://") || baseUrl.startsWith("https://")) {
+                    "Enter a valid Nextcloud / WebDAV URL first."
+                }
+                val user = preferences.webDavUsername.trim()
+                val pass = preferences.webDavPassword
+                require(user.isNotBlank() && pass.isNotBlank()) {
+                    "Enter your Nextcloud / WebDAV username and password."
+                }
+
+                val folderPath = preferences.webDavFolderPath.trim('/')
+                val targetUrl = if (folderPath.isNotEmpty()) {
+                    "$baseUrl/$folderPath/$WEBDAV_LATEST_NAME"
+                } else {
+                    "$baseUrl/$WEBDAV_LATEST_NAME"
+                }
+                val req = Request.Builder()
+                    .url(targetUrl)
+                    .get()
+                    .header("Authorization", Credentials.basic(user, pass))
+                    .build()
+
+                val raw = httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("WebDAV download failed with HTTP ${resp.code}: ${resp.message}")
+                    }
+                    resp.body?.string().orEmpty()
+                }
+                val res = deserializeAndApply(raw, passphrase).getOrThrow()
+                AppLogger.info("SettingsBackup", "WebDAV restore: $res")
+                res
+            }.onFailure { err ->
+                AppLogger.error("SettingsBackup", "WebDAV restore failed: ${err.message}", err)
+            }
+        }
+
+    suspend fun uploadToGoogleDrive(
+        accountEmail: String,
+        includeSecrets: Boolean,
+        passphrase: String = ""
+    ): Result<String> {
+        val fileName = defaultBackupFileName(encrypted = passphrase.isNotBlank())
+        val bytes = serializeBackup(includeSecrets, passphrase).toByteArray(Charsets.UTF_8)
+        val drive = DriveMemorySyncManager(context, accountEmail, preferences)
+        return drive.uploadSettingsBackupFile(fileName, bytes).onSuccess { msg ->
+            preferences.lastSettingsBackupSummary = msg
+        }
+    }
+
+    companion object {
+        const val WEBDAV_LATEST_NAME = "assistants_assistant_settings_latest.aabackup"
+
+        fun defaultBackupFileName(encrypted: Boolean): String {
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+            val ext = if (encrypted) "aabackup.enc" else "aabackup.json"
+            return "assistants_assistant_settings_$stamp.$ext"
+        }
+    }
+}

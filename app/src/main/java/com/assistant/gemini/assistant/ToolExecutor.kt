@@ -42,7 +42,8 @@ class ToolExecutor(
     private val osmAndController: OsmAndController,
     private val taskerController: TaskerController,
     private val porterController: PorterController,
-    private val installedAppsRepository: InstalledAppsRepository
+    private val installedAppsRepository: InstalledAppsRepository,
+    private val memoryRepository: com.assistant.gemini.memory.MemoryRepository? = null
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -60,6 +61,8 @@ class ToolExecutor(
             AssistantTools.TOOL_RUN_TASKER_TASK -> executeRunTaskerTask(toolCall.args)
             AssistantTools.TOOL_PORTER_ACTION -> executePorterAction(toolCall.args)
             AssistantTools.TOOL_TOGGLE_FLASHLIGHT -> executeToggleFlashlight(toolCall.args)
+            AssistantTools.TOOL_SAVE_MEMORY -> executeSaveMemory(toolCall.args)
+            AssistantTools.TOOL_LOOKUP_MEMORY -> executeLookupMemory(toolCall.args)
             else -> ToolExecutionResult(
                 success = false,
                 spokenSummary = "Unknown tool: ${toolCall.name}",
@@ -496,6 +499,73 @@ class ToolExecutor(
                 }
             },
             feedBackToGemini = feedBack
+        )
+    }
+
+    private suspend fun executeSaveMemory(args: JsonObject): ToolExecutionResult {
+        val repo = memoryRepository ?: return ToolExecutionResult(
+            success = false,
+            spokenSummary = "Local learning memory database is unavailable.",
+            payload = buildJsonObject { put("error", "MemoryRepository not initialized") }
+        )
+        val fact = args["fact"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val category = args["category"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (fact.isEmpty()) {
+            return ToolExecutionResult(
+                success = false,
+                spokenSummary = "Tell me what preference or fact you'd like me to remember.",
+                payload = buildJsonObject { put("error", "Missing fact") }
+            )
+        }
+        val saved = repo.upsertFact(
+            category = category,
+            factText = fact,
+            sourceContext = "Direct tool call"
+        )
+        return ToolExecutionResult(
+            success = true,
+            spokenSummary = "Got it, I'll remember that: ${saved.factText}",
+            payload = buildJsonObject {
+                put("success", true)
+                put("category", saved.category)
+                put("fact", saved.factText)
+            }
+        )
+    }
+
+    private suspend fun executeLookupMemory(args: JsonObject): ToolExecutionResult {
+        val repo = memoryRepository ?: return ToolExecutionResult(
+            success = false,
+            spokenSummary = "Local learning memory database is unavailable.",
+            payload = buildJsonObject { put("error", "MemoryRepository not initialized") }
+        )
+        val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val matches = repo.searchFacts(query, limit = 15)
+        val summary = if (matches.isEmpty()) {
+            "No saved memories matched."
+        } else {
+            "Found ${matches.size} saved memories."
+        }
+        return ToolExecutionResult(
+            success = true,
+            spokenSummary = summary,
+            payload = buildJsonObject {
+                put("count", matches.size)
+                put(
+                    "memories",
+                    buildJsonArray {
+                        matches.forEach { m ->
+                            add(
+                                buildJsonObject {
+                                    put("category", m.category)
+                                    put("fact", m.factText)
+                                }
+                            )
+                        }
+                    }
+                )
+            },
+            feedBackToGemini = true
         )
     }
 

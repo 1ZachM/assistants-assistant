@@ -57,8 +57,18 @@ object OfflineModelCatalog {
             downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
             approxSizeLabel = "~2.58 GB",
             approxSizeBytes = 2_588_147_712L,
-            minRamHint = "8 GB+ RAM · Best Quality (Pixel 9+)",
-            description = "Google's flagship open-weight Gemma 4 on-device model. Strongest offline reasoning and tool commands."
+            minRamHint = "8 GB+ RAM · High Quality",
+            description = "Google's open-weight Gemma 4 E2B on-device model. Strong offline reasoning and tool commands on 8 GB+ phones."
+        ),
+        OfflineModelSpec(
+            id = "gemma_4_e4b_it",
+            displayName = "Gemma 4 E4B Instruct (Flagship)",
+            fileName = "gemma-4-E4B-it.litertlm",
+            downloadUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
+            approxSizeLabel = "~3.66 GB",
+            approxSizeBytes = 3_659_530_240L,
+            minRamHint = "12 GB+ RAM · Best Quality (Pixel 9 Pro XL)",
+            description = "Google's flagship Gemma 4 E4B LiteRT-LM model. Best offline instruction following, native tool calling, and memory extraction."
         )
     )
 

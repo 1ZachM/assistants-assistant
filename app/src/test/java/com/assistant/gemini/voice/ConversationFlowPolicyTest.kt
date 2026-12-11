@@ -68,4 +68,27 @@ class ConversationFlowPolicyTest {
         )
         assertEquals(TurnFollowUpMode.NONE, disabledOutcome.followUpMode)
     }
+
+    @Test
+    fun supportsExtendedWindowsOver30SecondsAndContinuousMode() {
+        val longOutcome = ConversationFlowPolicy.shouldReopenForFollowUp(
+            conversationModeEnabled = true,
+            timeoutSec = 120,
+            userTranscript = "Tell me about Gemma 4",
+            executedToolNames = emptyList(),
+            hadError = false
+        )
+        assertEquals(TurnFollowUpMode.CONVERSATION_FOLLOW_UP, longOutcome.followUpMode)
+        assertEquals(120, longOutcome.timeoutSec)
+
+        val continuousOutcome = ConversationFlowPolicy.shouldReopenForFollowUp(
+            conversationModeEnabled = true,
+            timeoutSec = com.assistant.gemini.data.AppPreferences.CONVERSATION_TIMEOUT_CONTINUOUS,
+            userTranscript = "Stay with me while I pack",
+            executedToolNames = emptyList(),
+            hadError = false
+        )
+        assertEquals(TurnFollowUpMode.CONVERSATION_FOLLOW_UP, continuousOutcome.followUpMode)
+        assertEquals(com.assistant.gemini.data.AppPreferences.CONVERSATION_TIMEOUT_CONTINUOUS, continuousOutcome.timeoutSec)
+    }
 }

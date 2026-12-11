@@ -43,4 +43,21 @@ class AiRouterClient(
             history = history
         ) ?: AiReply.Error("Offline local model engine is not initialized.")
     }
+
+    /**
+     * Lightweight single-turn text completion used by background memory extraction.
+     */
+    suspend fun generatePlainText(
+        systemPrompt: String,
+        userPrompt: String
+    ): String? = when (preferences.aiProvider) {
+        AiProvider.LOCAL_OFFLINE -> localLiteRtClient?.generateRawText(systemPrompt, userPrompt)
+        else -> {
+            val reply = generate(
+                systemInstruction = systemPrompt,
+                history = listOf(AiTurn.User(userPrompt))
+            )
+            (reply as? AiReply.Text)?.text
+        }
+    }
 }

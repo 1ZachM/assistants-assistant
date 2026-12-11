@@ -18,6 +18,7 @@ import com.assistant.gemini.voice.TurnOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
@@ -43,15 +44,19 @@ class AssistantOrchestrator(
     private val ttsManager: TtsManager,
     private val taskerController: TaskerController,
     private val porterController: PorterController,
-    private val installedAppsRepository: InstalledAppsRepository
+    private val installedAppsRepository: InstalledAppsRepository,
+    private val memoryRepository: com.assistant.gemini.memory.MemoryRepository? = null
 ) {
     private val conversationHistory = mutableListOf<AiTurn>()
+    private val backgroundMemoryScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    )
 
     private val _entries = MutableStateFlow<List<ChatEntry>>(
         listOf(
             ChatEntry(
                 role = ChatRole.ASSISTANT,
-                text = "Ready. Tap the mic, use your trigger button, or say your wake phrase (e.g. \"okay Friday\"). Try Telegram, OsmAnd, Tasker tasks, Porter controls, or flashlight."
+                text = "Ready. Tap the mic, use your trigger button, or say your wake phrase (e.g. \"okay Friday\"). Try Telegram, OsmAnd, Tasker tasks, Porter controls, flashlight, or ask me to remember a preference."
             )
         )
     )
@@ -137,12 +142,44 @@ class AssistantOrchestrator(
         )
     }
 
-    private fun buildSystemPrompt(): String = AssistantTools.systemPrompt(
-        defaultOsmAndProfile = preferences.osmandDefaultProfile,
-        enabledApps = preferences.getEnabledAppConfigs(),
-        taskerAvailable = preferences.taskerEnabled && taskerController.isInstalled(),
-        porterAvailable = preferences.porterEnabled && porterController.uiState.value.isReady
-    )
+    private suspend fun buildSystemPrompt(): String {
+        val learnedBlock = memoryRepository?.formatForSystemPrompt(limit = 25).orEmpty()
+        return AssistantTools.systemPrompt(
+            defaultOsmAndProfile = preferences.osmandDefaultProfile,
+            enabledApps = preferences.getEnabledAppConfigs(),
+            taskerAvailable = preferences.taskerEnabled && taskerController.isInstalled(),
+            porterAvailable = preferences.porterEnabled && porterController.uiState.value.isReady,
+            learnedMemoriesBlock = learnedBlock
+        )
+    }
+
+    private fun scheduleBackgroundMemoryExtraction(userUtterance: String, assistantReply: String) {
+        val repo = memoryRepository ?: return
+        if (!preferences.memoryAutoLearnEnabled) return
+        if (!com.assistant.gemini.memory.MemoryExtractor.shouldAttemptExtraction(userUtterance)) return
+
+        backgroundMemoryScope.launch {
+            runCatching {
+                val raw = aiClient.generatePlainText(
+                    systemPrompt = com.assistant.gemini.memory.MemoryExtractor.buildExtractionSystemPrompt(),
+                    userPrompt = com.assistant.gemini.memory.MemoryExtractor.buildExtractionUserPrompt(
+                        userUtterance = userUtterance,
+                        assistantReply = assistantReply
+                    )
+                ) ?: return@launch
+                val candidate = com.assistant.gemini.memory.MemoryExtractor.parseExtractedOutput(raw)
+                    ?: return@launch
+                repo.upsertFact(
+                    category = candidate.category,
+                    factText = candidate.factText,
+                    sourceContext = userUtterance.take(180),
+                    confidence = 0.9f
+                )
+            }.onFailure { err ->
+                AppLogger.warn("Memory", "Background fact extraction skipped: ${err.message}")
+            }
+        }
+    }
 
     private fun resolveConfirmationOptions(call: AiToolCall): ConfirmationOptions {
         val targetPkg: String? = when (call.name) {
@@ -224,6 +261,9 @@ class AssistantOrchestrator(
                 conversationHistory.add(AiTurn.AssistantText(reply.text, reply.thoughtSignature))
                 appendEntry(ChatEntry(role = ChatRole.ASSISTANT, text = reply.text))
                 speakIfEnabled(reply.text)
+                if (AssistantTools.TOOL_SAVE_MEMORY !in executedTools) {
+                    scheduleBackgroundMemoryExtraction(originalUtterance, reply.text)
+                }
                 ConversationFlowPolicy.shouldReopenForFollowUp(
                     conversationModeEnabled = preferences.conversationModeEnabled,
                     timeoutSec = preferences.conversationFollowUpTimeoutSec,

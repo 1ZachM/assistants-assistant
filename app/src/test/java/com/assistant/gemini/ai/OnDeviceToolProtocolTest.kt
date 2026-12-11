@@ -103,4 +103,23 @@ class OnDeviceToolProtocolTest {
         assertTrue(prompt.contains("User: Turn on the flashlight"))
         assertTrue(prompt.endsWith("Assistant:"))
     }
+
+    @Test
+    fun preservesLearnedMemoriesInCompactPromptWithoutInjectingOsmAnd() {
+        val base = """
+            ### Learned User Preferences, Aliases & Rules (persistent onboard memory):
+            - [CONTACT_ALIAS] Mander is Amanda on Telegram
+            - [ROUTING_PREF] Prefer motorcycle profile in OsmAnd
+
+            You are an Android voice phone assistant.
+        """.trimIndent()
+
+        val prompt = OnDeviceToolProtocol.buildCompactSystemPrompt(
+            baseSystemInstruction = base,
+            latestUserText = "Good morning!"
+        )
+        assertTrue(prompt.contains("Mander is Amanda on Telegram"))
+        assertFalse(prompt.contains("navigate_osmand"))
+        assertTrue(prompt.contains("Do NOT output JSON"))
+    }
 }

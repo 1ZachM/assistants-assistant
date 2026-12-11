@@ -19,6 +19,7 @@ import java.util.Locale
 data class SpeechUiState(
     val isListening: Boolean = false,
     val isFollowUpListening: Boolean = false,
+    val isFollowUpContinuous: Boolean = false,
     val followUpRemainingSec: Int = 0,
     val partialTranscript: String = "",
     val rmsDb: Float = 0f,
@@ -39,7 +40,9 @@ class SpeechRecognizerManager(private val context: Context) {
     private var onSilentTimeoutCallback: (() -> Unit)? = null
 
     private var currentIsFollowUp = false
+    private var currentIsContinuousFollowUp = false
     private var currentFollowUpTimeoutSec = 0
+    private var followUpDeadlineMs = 0L
     private var speechDetectedInSession = false
     private var recoveryRetryCount = 0
     private var activeSessionToken = 0L
@@ -49,12 +52,15 @@ class SpeechRecognizerManager(private val context: Context) {
         override fun run() {
             val st = _state.value
             if (!st.isListening || !st.isFollowUpListening || speechDetectedInSession) return
-            val next = st.followUpRemainingSec - 1
-            if (next <= 0) {
+            if (currentIsContinuousFollowUp) return
+            val remainingSec = ((followUpDeadlineMs - System.currentTimeMillis() + 500L) / 1000L)
+                .toInt()
+                .coerceAtLeast(0)
+            if (remainingSec <= 0) {
                 AppLogger.info("Speech", "Conversational follow-up window ended silently.")
                 finishFollowUpSilently()
             } else {
-                _state.value = st.copy(followUpRemainingSec = next)
+                _state.value = st.copy(followUpRemainingSec = remainingSec)
                 mainHandler.postDelayed(this, 1000L)
             }
         }
@@ -89,7 +95,18 @@ class SpeechRecognizerManager(private val context: Context) {
                 onErrorCallback = onError
                 onSilentTimeoutCallback = onSilentTimeout
                 currentIsFollowUp = isFollowUp
-                currentFollowUpTimeoutSec = if (isFollowUp) followUpTimeoutSec.coerceIn(3, 60) else 0
+                currentIsContinuousFollowUp = isFollowUp &&
+                    followUpTimeoutSec == com.assistant.gemini.data.AppPreferences.CONVERSATION_TIMEOUT_CONTINUOUS
+                currentFollowUpTimeoutSec = when {
+                    !isFollowUp -> 0
+                    currentIsContinuousFollowUp -> com.assistant.gemini.data.AppPreferences.CONVERSATION_TIMEOUT_CONTINUOUS
+                    else -> followUpTimeoutSec.coerceIn(3, com.assistant.gemini.data.AppPreferences.MAX_CONVERSATION_TIMEOUT_SEC)
+                }
+                followUpDeadlineMs = if (isFollowUp && !currentIsContinuousFollowUp && currentFollowUpTimeoutSec > 0) {
+                    System.currentTimeMillis() + currentFollowUpTimeoutSec * 1000L
+                } else {
+                    0L
+                }
                 speechDetectedInSession = false
                 recoveryRetryCount = 0
 
@@ -105,6 +122,7 @@ class SpeechRecognizerManager(private val context: Context) {
             _state.value = _state.value.copy(
                 isListening = false,
                 isFollowUpListening = false,
+                isFollowUpContinuous = false,
                 followUpRemainingSec = 0,
                 rmsDb = 0f
             )
@@ -130,6 +148,14 @@ class SpeechRecognizerManager(private val context: Context) {
         }
     }
 
+    private fun remainingFollowUpSeconds(): Int {
+        if (!currentIsFollowUp) return 0
+        if (currentIsContinuousFollowUp) return 999
+        return ((followUpDeadlineMs - System.currentTimeMillis() + 500L) / 1000L)
+            .toInt()
+            .coerceAtLeast(0)
+    }
+
     private fun startRecognizerInternal(forceRecreate: Boolean) {
         clearTimers()
         val sessionToken = ++activeSessionToken
@@ -139,8 +165,13 @@ class SpeechRecognizerManager(private val context: Context) {
             attachListener(recognizer!!, sessionToken)
         }
 
+        val remainingSec = remainingFollowUpSeconds()
         val completeSilenceMs = if (currentIsFollowUp) {
-            (currentFollowUpTimeoutSec * 1000L).coerceIn(3000L, 15000L)
+            if (currentIsContinuousFollowUp) {
+                12_000L
+            } else {
+                (remainingSec * 1000L).coerceIn(3000L, 12_000L)
+            }
         } else {
             2200L
         }
@@ -165,12 +196,13 @@ class SpeechRecognizerManager(private val context: Context) {
         _state.value = SpeechUiState(
             isListening = true,
             isFollowUpListening = currentIsFollowUp,
-            followUpRemainingSec = currentFollowUpTimeoutSec,
+            isFollowUpContinuous = currentIsContinuousFollowUp,
+            followUpRemainingSec = if (currentIsContinuousFollowUp) 0 else remainingSec,
             partialTranscript = "",
             lastError = null
         )
 
-        if (currentIsFollowUp && currentFollowUpTimeoutSec > 0) {
+        if (currentIsFollowUp && !currentIsContinuousFollowUp && remainingSec > 0) {
             mainHandler.postDelayed(followUpTickRunnable, 1000L)
         }
 
@@ -304,13 +336,31 @@ class SpeechRecognizerManager(private val context: Context) {
                     return
                 }
 
-                // In conversational follow-up mode, silence / no match / disconnect closes cleanly
+                // In conversational follow-up mode, Android's SpeechRecognizer times out after ~10-15s
+                // even for 45s/60s/3m/Continuous windows. Silently re-arm while time remains!
                 if (currentIsFollowUp &&
                     (error == SpeechRecognizer.ERROR_NO_MATCH ||
                         error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
                         error == ERROR_SERVER_DISCONNECTED ||
                         error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
                 ) {
+                    val stillHasTime = currentIsContinuousFollowUp || remainingFollowUpSeconds() >= 2
+                    if (stillHasTime && !speechDetectedInSession &&
+                        (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                    ) {
+                        activeSessionToken++
+                        val retry = Runnable {
+                            pendingRetryRunnable = null
+                            if (currentIsContinuousFollowUp || remainingFollowUpSeconds() >= 1) {
+                                startRecognizerInternal(forceRecreate = false)
+                            } else {
+                                finishFollowUpSilently()
+                            }
+                        }
+                        pendingRetryRunnable = retry
+                        mainHandler.postDelayed(retry, 350L)
+                        return
+                    }
                     AppLogger.info("Speech", "Follow-up window closed cleanly (code $error).")
                     _state.value = SpeechUiState(isListening = false)
                     onSilentTimeoutCallback?.invoke()

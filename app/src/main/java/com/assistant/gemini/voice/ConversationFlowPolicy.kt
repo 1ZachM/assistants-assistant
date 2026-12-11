@@ -77,7 +77,8 @@ object ConversationFlowPolicy {
         executedToolNames: List<String>,
         hadError: Boolean
     ): TurnOutcome {
-        if (!conversationModeEnabled || timeoutSec <= 0) {
+        val isContinuous = timeoutSec == com.assistant.gemini.data.AppPreferences.CONVERSATION_TIMEOUT_CONTINUOUS
+        if (!conversationModeEnabled || (!isContinuous && timeoutSec <= 0)) {
             return TurnOutcome(TurnFollowUpMode.NONE)
         }
         if (hadError) {

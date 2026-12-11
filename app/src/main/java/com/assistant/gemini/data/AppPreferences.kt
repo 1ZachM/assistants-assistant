@@ -121,11 +121,18 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_CONVERSATION_MODE_ENABLED, value).apply()
 
     var conversationFollowUpTimeoutSec: Int
-        get() = prefs.getInt(KEY_CONVERSATION_TIMEOUT_SEC, DEFAULT_CONVERSATION_TIMEOUT_SEC)
-            .coerceIn(0, 60)
-        set(value) = prefs.edit()
-            .putInt(KEY_CONVERSATION_TIMEOUT_SEC, value.coerceIn(0, 60))
-            .apply()
+        get() {
+            val raw = prefs.getInt(KEY_CONVERSATION_TIMEOUT_SEC, DEFAULT_CONVERSATION_TIMEOUT_SEC)
+            return if (raw == CONVERSATION_TIMEOUT_CONTINUOUS) raw else raw.coerceIn(0, MAX_CONVERSATION_TIMEOUT_SEC)
+        }
+        set(value) {
+            val normalized = if (value == CONVERSATION_TIMEOUT_CONTINUOUS) {
+                CONVERSATION_TIMEOUT_CONTINUOUS
+            } else {
+                value.coerceIn(0, MAX_CONVERSATION_TIMEOUT_SEC)
+            }
+            prefs.edit().putInt(KEY_CONVERSATION_TIMEOUT_SEC, normalized).apply()
+        }
 
     // --- Appearance & Theme ---
 
@@ -261,8 +268,14 @@ class AppPreferences(context: Context) {
         prefs.edit().putString(KEY_APP_CONFIGS_JSON, json.encodeToString(updated)).apply()
     }
 
+    fun replaceAllAppConfigs(configs: Map<String, AppInteractionConfig>) {
+        prefs.edit().putString(KEY_APP_CONFIGS_JSON, json.encodeToString(configs)).apply()
+    }
+
     fun getEnabledAppConfigs(): List<AppInteractionConfig> =
         getAppConfigs().values.filter { it.enabled }.sortedBy { it.displayName.lowercase() }
+
+    // --- Offline Local AI Models (LiteRT-LM / Gemma 4 / Qwen3) ---
 
     var offlineSelectedModelId: String
         get() = prefs.getString(KEY_OFFLINE_MODEL_ID, DEFAULT_OFFLINE_MODEL_ID) ?: DEFAULT_OFFLINE_MODEL_ID
@@ -271,6 +284,76 @@ class AppPreferences(context: Context) {
     var offlineBackendPreference: String
         get() = prefs.getString(KEY_OFFLINE_BACKEND, "auto") ?: "auto"
         set(value) = prefs.edit().putString(KEY_OFFLINE_BACKEND, value.trim().ifEmpty { "auto" }).apply()
+
+    var huggingFaceToken: String
+        get() = prefs.getString(KEY_HUGGINGFACE_TOKEN, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_HUGGINGFACE_TOKEN, value.trim()).apply()
+
+    // --- Onboard AI Learning Memory & Google Drive Memory Sync (SEPARATE from Settings Backup) ---
+
+    var memoryAutoLearnEnabled: Boolean
+        get() = prefs.getBoolean(KEY_MEMORY_AUTO_LEARN, true)
+        set(value) = prefs.edit().putBoolean(KEY_MEMORY_AUTO_LEARN, value).apply()
+
+    var memoryPromptInjectionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_MEMORY_PROMPT_INJECTION, true)
+        set(value) = prefs.edit().putBoolean(KEY_MEMORY_PROMPT_INJECTION, value).apply()
+
+    var driveAccountEmail: String
+        get() = prefs.getString(KEY_DRIVE_ACCOUNT_EMAIL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_DRIVE_ACCOUNT_EMAIL, value.trim()).apply()
+
+    /**
+     * Optional subfolder inside `AssistantBackups/MemoryDatabase/` (e.g. "" for root,
+     * "SharedMaster", or a device/profile name like "Pixel_9_Pro_XL").
+     */
+    var driveMemorySubfolder: String
+        get() = prefs.getString(KEY_DRIVE_MEMORY_SUBFOLDER, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_DRIVE_MEMORY_SUBFOLDER, value.trim()).apply()
+
+    var driveAutoBackupMemory: Boolean
+        get() = prefs.getBoolean(KEY_DRIVE_AUTO_BACKUP_MEMORY, false)
+        set(value) = prefs.edit().putBoolean(KEY_DRIVE_AUTO_BACKUP_MEMORY, value).apply()
+
+    var driveLastMemoryBackupMs: Long
+        get() = prefs.getLong(KEY_DRIVE_LAST_MEMORY_BACKUP_MS, 0L)
+        set(value) = prefs.edit().putLong(KEY_DRIVE_LAST_MEMORY_BACKUP_MS, value).apply()
+
+    var driveLastMemoryBackupSummary: String
+        get() = prefs.getString(KEY_DRIVE_LAST_MEMORY_BACKUP_SUMMARY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_DRIVE_LAST_MEMORY_BACKUP_SUMMARY, value).apply()
+
+    // --- Settings & App Configuration Backup (SEPARATE from AI Learning Memory DB) ---
+
+    var settingsBackupSafTreeUri: String
+        get() = prefs.getString(KEY_SETTINGS_BACKUP_SAF_URI, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_SETTINGS_BACKUP_SAF_URI, value.trim()).apply()
+
+    var settingsBackupIncludeSecrets: Boolean
+        get() = prefs.getBoolean(KEY_SETTINGS_BACKUP_INCLUDE_SECRETS, false)
+        set(value) = prefs.edit().putBoolean(KEY_SETTINGS_BACKUP_INCLUDE_SECRETS, value).apply()
+
+    var webDavUrl: String
+        get() = prefs.getString(KEY_WEBDAV_URL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_WEBDAV_URL, value.trim()).apply()
+
+    var webDavUsername: String
+        get() = prefs.getString(KEY_WEBDAV_USERNAME, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_WEBDAV_USERNAME, value.trim()).apply()
+
+    var webDavPassword: String
+        get() = prefs.getString(KEY_WEBDAV_PASSWORD, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_WEBDAV_PASSWORD, value).apply()
+
+    var webDavFolderPath: String
+        get() = prefs.getString(KEY_WEBDAV_FOLDER_PATH, "AssistantBackups/Settings") ?: "AssistantBackups/Settings"
+        set(value) = prefs.edit()
+            .putString(KEY_WEBDAV_FOLDER_PATH, value.trim().trim('/').ifEmpty { "AssistantBackups/Settings" })
+            .apply()
+
+    var lastSettingsBackupSummary: String
+        get() = prefs.getString(KEY_LAST_SETTINGS_BACKUP_SUMMARY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_SETTINGS_BACKUP_SUMMARY, value).apply()
 
     fun hasActiveAiKey(): Boolean = when (aiProvider) {
         AiProvider.GEMINI -> geminiApiKey.isNotBlank()
@@ -289,15 +372,27 @@ class AppPreferences(context: Context) {
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const val DEFAULT_OPENROUTER_MODEL = "google/gemini-3.5-flash-lite"
-        const val DEFAULT_OFFLINE_MODEL_ID = "qwen3_0_6b_int4"
+        const val DEFAULT_OFFLINE_MODEL_ID = "gemma_4_e4b_it"
         const val DEFAULT_GITHUB_REPO = "1ZachM/assistants-assistant"
         const val DEFAULT_WAKE_PHRASES = "okay friday, hey friday"
         const val DEFAULT_TTS_SPEECH_RATE = 1.0f
         const val DEFAULT_TTS_PITCH = 1.0f
         const val DEFAULT_CONVERSATION_TIMEOUT_SEC = 8
+        const val MAX_CONVERSATION_TIMEOUT_SEC = 600
+        const val CONVERSATION_TIMEOUT_CONTINUOUS = -1
         const val DEFAULT_ACCENT_COLOR_ARGB = 0xFF38BDF8L
 
-        val CONVERSATION_TIMEOUT_PRESETS = listOf(0, 5, 8, 12, 15, 20, 30)
+        val CONVERSATION_TIMEOUT_PRESETS = listOf(
+            0, 5, 8, 12, 15, 20, 30, 45, 60, 90, 120, 180, 300, CONVERSATION_TIMEOUT_CONTINUOUS
+        )
+
+        fun formatFollowUpTimeout(sec: Int): String = when {
+            sec == CONVERSATION_TIMEOUT_CONTINUOUS -> "Continuous"
+            sec <= 0 -> "Off"
+            sec < 60 -> "${sec}s"
+            sec % 60 == 0 -> "${sec / 60}m"
+            else -> "${sec / 60}m ${sec % 60}s"
+        }
 
         val GEMINI_MODELS = listOf(
             "gemini-3.5-flash-lite",
@@ -335,6 +430,7 @@ class AppPreferences(context: Context) {
         private const val KEY_OPENROUTER_MODEL = "openrouter_model"
         private const val KEY_OFFLINE_MODEL_ID = "offline_model_id"
         private const val KEY_OFFLINE_BACKEND = "offline_backend"
+        private const val KEY_HUGGINGFACE_TOKEN = "huggingface_token"
         private const val KEY_TELEGRAM_API_ID = "telegram_api_id"
         private const val KEY_TELEGRAM_API_HASH = "telegram_api_hash"
         private const val KEY_TELEGRAM_MODE = "telegram_mode"
@@ -362,5 +458,19 @@ class AppPreferences(context: Context) {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_OLED_BLACK_ENABLED = "oled_black_enabled"
         private const val KEY_ACCENT_COLOR_ARGB = "accent_color_argb"
+        private const val KEY_MEMORY_AUTO_LEARN = "memory_auto_learn"
+        private const val KEY_MEMORY_PROMPT_INJECTION = "memory_prompt_injection"
+        private const val KEY_DRIVE_ACCOUNT_EMAIL = "drive_account_email"
+        private const val KEY_DRIVE_MEMORY_SUBFOLDER = "drive_memory_subfolder"
+        private const val KEY_DRIVE_AUTO_BACKUP_MEMORY = "drive_auto_backup_memory"
+        private const val KEY_DRIVE_LAST_MEMORY_BACKUP_MS = "drive_last_memory_backup_ms"
+        private const val KEY_DRIVE_LAST_MEMORY_BACKUP_SUMMARY = "drive_last_memory_backup_summary"
+        private const val KEY_SETTINGS_BACKUP_SAF_URI = "settings_backup_saf_uri"
+        private const val KEY_SETTINGS_BACKUP_INCLUDE_SECRETS = "settings_backup_include_secrets"
+        private const val KEY_WEBDAV_URL = "webdav_url"
+        private const val KEY_WEBDAV_USERNAME = "webdav_username"
+        private const val KEY_WEBDAV_PASSWORD = "webdav_password"
+        private const val KEY_WEBDAV_FOLDER_PATH = "webdav_folder_path"
+        private const val KEY_LAST_SETTINGS_BACKUP_SUMMARY = "last_settings_backup_summary"
     }
 }

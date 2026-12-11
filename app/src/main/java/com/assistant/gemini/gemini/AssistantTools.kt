@@ -32,6 +32,8 @@ object AssistantTools {
     const val TOOL_RUN_TASKER_TASK = "run_tasker_task"
     const val TOOL_PORTER_ACTION = "porter_device_action"
     const val TOOL_TOGGLE_FLASHLIGHT = "toggle_flashlight"
+    const val TOOL_SAVE_MEMORY = "save_user_preference"
+    const val TOOL_LOOKUP_MEMORY = "lookup_user_memory"
 
     val ALL_DECLARATIONS: List<ToolDeclarationSpec> = listOf(
         ToolDeclarationSpec(
@@ -261,6 +263,35 @@ object AssistantTools {
                     required = true
                 )
             )
+        ),
+        ToolDeclarationSpec(
+            name = TOOL_SAVE_MEMORY,
+            description = "Save a permanent user preference, contact alias, routing preference, or app rule into the persistent onboard AI memory database.",
+            params = listOf(
+                ToolParamSpec(
+                    name = "category",
+                    type = "string",
+                    description = "One of: CONTACT_ALIAS, ROUTING_PREF, APP_RULE, GENERAL_FACT.",
+                    required = true
+                ),
+                ToolParamSpec(
+                    name = "fact",
+                    type = "string",
+                    description = "Concise statement of the user preference, alias, or rule to remember.",
+                    required = true
+                )
+            )
+        ),
+        ToolDeclarationSpec(
+            name = TOOL_LOOKUP_MEMORY,
+            description = "Search the persistent onboard AI learning memory database for saved preferences, contact aliases, routing rules, or facts.",
+            params = listOf(
+                ToolParamSpec(
+                    name = "query",
+                    type = "string",
+                    description = "Optional keyword to search memories, or empty string to list recent learned memories."
+                )
+            )
         )
     )
 
@@ -268,8 +299,15 @@ object AssistantTools {
         defaultOsmAndProfile: String,
         enabledApps: List<AppInteractionConfig> = emptyList(),
         taskerAvailable: Boolean = false,
-        porterAvailable: Boolean = false
+        porterAvailable: Boolean = false,
+        learnedMemoriesBlock: String = ""
     ): String {
+        val memoryPrefix = if (learnedMemoriesBlock.isNotBlank()) {
+            "$learnedMemoriesBlock\n\n"
+        } else {
+            ""
+        }
+
         val appsSection = if (enabledApps.isNotEmpty()) {
             buildString {
                 appendLine()
@@ -291,7 +329,7 @@ object AssistantTools {
         val taskerStatus = if (taskerAvailable) "available" else "not detected or disabled"
         val porterStatus = if (porterAvailable) "connected and granted" else "not connected or disabled"
 
-        return """
+        return memoryPrefix + """
             You are an Android voice phone assistant controlled via speech-to-text and responding via text-to-speech.
             Keep spoken replies short, natural, and concise (1-2 sentences) with no markdown formatting.
 
@@ -315,7 +353,10 @@ object AssistantTools {
             6. Other apps (`$TOOL_OPEN_APP`, `$TOOL_SCREEN_ACTION`):
                - Use `$TOOL_OPEN_APP` to launch installed apps by name or user alias.
                - Use `$TOOL_SCREEN_ACTION` to read or interact with the current screen via Android Accessibility if requested.
-            7. If a required field is missing (for example, the user says "text Mander on Telegram" without a message body), ask a brief clarifying question instead of calling the tool.
+            7. Persistent Learning Memory (`$TOOL_SAVE_MEMORY`, `$TOOL_LOOKUP_MEMORY`):
+               - When the user asks you to remember a preference, contact alias, routing rule, or personal fact, call `$TOOL_SAVE_MEMORY`.
+               - When the user asks what you remember about something, call `$TOOL_LOOKUP_MEMORY`.
+            8. If a required field is missing (for example, the user says "text Mander on Telegram" without a message body), ask a brief clarifying question instead of calling the tool.
         """.trimIndent() + appsSection
     }
 

@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import com.assistant.gemini.accessibility.TelegramAccessibilityAutomator
+import com.assistant.gemini.ai.AssistantActionTools
 import com.assistant.gemini.ai.AiRouterClient
 import com.assistant.gemini.ai.GeminiNanoClient
 import com.assistant.gemini.ai.LocalLiteRtClient
@@ -13,8 +14,10 @@ import com.assistant.gemini.ai.OpenRouterClient
 import com.assistant.gemini.apps.InstalledAppsRepository
 import com.assistant.gemini.assistant.AssistantOrchestrator
 import com.assistant.gemini.assistant.ToolExecutor
+import com.assistant.gemini.backup.SettingsBackupManager
 import com.assistant.gemini.data.AppPreferences
 import com.assistant.gemini.gemini.GeminiClient
+import com.assistant.gemini.memory.MemoryRepository
 import com.assistant.gemini.navigation.OsmAndController
 import com.assistant.gemini.porter.PorterController
 import com.assistant.gemini.tasker.TaskerController
@@ -24,6 +27,10 @@ import com.assistant.gemini.trigger.WakeWordForegroundService
 import com.assistant.gemini.update.UpdateChecker
 import com.assistant.gemini.voice.SpeechRecognizerManager
 import com.assistant.gemini.voice.TtsManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class AssistantApp : Application() {
     lateinit var preferences: AppPreferences
@@ -46,6 +53,10 @@ class AssistantApp : Application() {
         private set
     lateinit var installedAppsRepository: InstalledAppsRepository
         private set
+    lateinit var memoryRepository: MemoryRepository
+        private set
+    lateinit var settingsBackupManager: SettingsBackupManager
+        private set
     lateinit var geminiClient: GeminiClient
         private set
     lateinit var openRouterClient: OpenRouterClient
@@ -65,6 +76,8 @@ class AssistantApp : Application() {
     lateinit var updateChecker: UpdateChecker
         private set
 
+    private val appInitScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val _themeSettings = kotlinx.coroutines.flow.MutableStateFlow(com.assistant.gemini.ui.ThemeSettings())
     val themeSettings: kotlinx.coroutines.flow.StateFlow<com.assistant.gemini.ui.ThemeSettings> = _themeSettings
 
@@ -82,11 +95,24 @@ class AssistantApp : Application() {
         taskerController = TaskerController(this)
         porterController = PorterController(this)
         installedAppsRepository = InstalledAppsRepository(this, preferences)
+        memoryRepository = MemoryRepository(this, preferences)
+        settingsBackupManager = SettingsBackupManager(
+            context = this,
+            preferences = preferences,
+            onThemeRestored = { restored -> _themeSettings.value = restored }
+        )
         geminiClient = GeminiClient()
         openRouterClient = OpenRouterClient()
         geminiNanoClient = GeminiNanoClient(this)
         offlineModelManager = OfflineModelManager(this, preferences)
-        localLiteRtClient = LocalLiteRtClient(preferences, offlineModelManager)
+        val actionTools = AssistantActionTools(
+            telegramRouter = telegramRouter,
+            osmAndController = osmAndController,
+            taskerController = taskerController,
+            memoryRepository = memoryRepository,
+            defaultOsmAndProfile = { preferences.osmandDefaultProfile }
+        )
+        localLiteRtClient = LocalLiteRtClient(preferences, offlineModelManager, actionTools)
         aiRouterClient = AiRouterClient(
             preferences = preferences,
             geminiClient = geminiClient,
@@ -101,7 +127,8 @@ class AssistantApp : Application() {
             osmAndController = osmAndController,
             taskerController = taskerController,
             porterController = porterController,
-            installedAppsRepository = installedAppsRepository
+            installedAppsRepository = installedAppsRepository,
+            memoryRepository = memoryRepository
         )
         orchestrator = AssistantOrchestrator(
             preferences = preferences,
@@ -110,9 +137,15 @@ class AssistantApp : Application() {
             ttsManager = ttsManager,
             taskerController = taskerController,
             porterController = porterController,
-            installedAppsRepository = installedAppsRepository
+            installedAppsRepository = installedAppsRepository,
+            memoryRepository = memoryRepository
         )
         updateChecker = UpdateChecker()
+
+        // Pre-warm Room memory list in background
+        appInitScope.launch {
+            memoryRepository.refreshFacts()
+        }
 
         // Auto-start TDLib if user already saved Telegram API credentials
         if (preferences.telegramApiId > 0 && preferences.telegramApiHash.isNotBlank()) {

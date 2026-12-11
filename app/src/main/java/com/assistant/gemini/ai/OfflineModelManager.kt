@@ -73,9 +73,18 @@ class OfflineModelManager(
     }
 
     fun modelsDir(): File {
-        val base = context.getExternalFilesDir("offline_models") ?: File(context.filesDir, "offline_models")
-        if (!base.exists()) base.mkdirs()
-        return base
+        val primary = File(context.filesDir, "models")
+        if (!primary.exists()) primary.mkdirs()
+        return primary
+    }
+
+    private fun allModelDirs(): List<File> = buildList {
+        add(modelsDir())
+        context.getExternalFilesDir("offline_models")?.let { legacy ->
+            if (legacy.exists() && legacy.absolutePath != modelsDir().absolutePath) {
+                add(legacy)
+            }
+        }
     }
 
     fun cacheDirFor(modelFile: File, backendTag: String): File {
@@ -87,10 +96,15 @@ class OfflineModelManager(
     }
 
     fun refreshInstalledModels(): List<InstalledOfflineModel> {
-        val dir = modelsDir()
-        val files = dir.listFiles { f ->
-            f.isFile && f.name.endsWith(".litertlm", ignoreCase = true) && f.length() > 1024L
-        }.orEmpty().sortedBy { it.name.lowercase() }
+        val seenNames = linkedSetOf<String>()
+        val files = allModelDirs()
+            .flatMap { dir ->
+                dir.listFiles { f ->
+                    f.isFile && f.name.endsWith(".litertlm", ignoreCase = true) && f.length() > 1024L * 1024L
+                }.orEmpty().toList()
+            }
+            .filter { seenNames.add(it.name.lowercase()) }
+            .sortedBy { it.name.lowercase() }
 
         val presetByFileName = OfflineModelCatalog.PRESETS.associateBy { it.fileName }
         val result = files.map { file ->
@@ -155,14 +169,23 @@ class OfflineModelManager(
             AppLogger.info("OfflineModel", "Starting download: ${spec.displayName} (${spec.fileName})")
 
             try {
-                val request = Request.Builder()
+                val requestBuilder = Request.Builder()
                     .url(spec.downloadUrl)
                     .header("User-Agent", "AssistantsAssistant-Android")
-                    .build()
 
-                httpClient.newCall(request).execute().use { response ->
+                val hfToken = preferences.huggingFaceToken.trim()
+                if (hfToken.isNotEmpty()) {
+                    requestBuilder.header("Authorization", "Bearer $hfToken")
+                }
+
+                httpClient.newCall(requestBuilder.build()).execute().use { response ->
                     if (!response.isSuccessful) {
-                        throw IllegalStateException("Download failed with HTTP ${response.code}.")
+                        val hint = if (response.code == 401 || response.code == 403) {
+                            " (If downloading a gated model, add your Hugging Face token above.)"
+                        } else {
+                            ""
+                        }
+                        throw IllegalStateException("Download failed with HTTP ${response.code}$hint")
                     }
                     val body = response.body ?: throw IllegalStateException("Empty download body.")
                     val contentLength = body.contentLength().takeIf { it > 0L } ?: spec.approxSizeBytes
@@ -192,6 +215,15 @@ class OfflineModelManager(
                             }
                             output.flush()
                         }
+                    }
+
+                    // Validate downloaded file size so HTML error pages / truncated transfers are caught
+                    val minValidBytes = minOf(10L * 1024L * 1024L, (spec.approxSizeBytes * 0.5).toLong())
+                        .coerceAtLeast(1024L * 1024L)
+                    if (partFile.length() < minValidBytes) {
+                        throw IllegalStateException(
+                            "Downloaded file is unexpectedly small (${formatSize(partFile.length())}). Check network or Hugging Face token."
+                        )
                     }
 
                     if (targetFile.exists()) targetFile.delete()

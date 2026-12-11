@@ -115,6 +115,32 @@ fun AssistantRootScreen(
     onToggleWakeWord: (Boolean) -> Unit
 ) {
     var showSetupWizard by remember { mutableStateOf(!app.preferences.onboardingCompleted) }
+    var helpOverlayTopicId by remember { mutableStateOf<String?>(null) }
+    var showHelpOverlay by remember { mutableStateOf(false) }
+    var showAboutOverlay by remember { mutableStateOf(false) }
+
+    val openHelpTopic: (String) -> Unit = { topicId ->
+        showAboutOverlay = false
+        helpOverlayTopicId = topicId
+        showHelpOverlay = true
+    }
+
+    if (showHelpOverlay) {
+        HelpCenterScreen(
+            initialTopicId = helpOverlayTopicId,
+            onClose = { showHelpOverlay = false }
+        )
+        return
+    }
+
+    if (showAboutOverlay) {
+        AboutAndLimitationsScreen(
+            githubRepo = app.preferences.githubRepo,
+            onClose = { showAboutOverlay = false },
+            onOpenHelpTopic = openHelpTopic
+        )
+        return
+    }
 
     if (showSetupWizard) {
         SetupWizardScreen(
@@ -162,12 +188,22 @@ fun AssistantRootScreen(
                     containerColor = MaterialTheme.colorScheme.background
                 ),
                 actions = {
+                    TextButton(onClick = {
+                        helpOverlayTopicId = null
+                        showHelpOverlay = true
+                    }) {
+                        Text("Help")
+                    }
                     if (selectedTab == 0) {
                         TextButton(onClick = { showSetupWizard = true }) {
                             Text("Guide")
                         }
                         IconButton(onClick = { app.orchestrator.clearHistory() }) {
                             Icon(Icons.Default.Delete, contentDescription = "Clear conversation")
+                        }
+                    } else if (selectedTab == 2) {
+                        TextButton(onClick = { showAboutOverlay = true }) {
+                            Text("About")
                         }
                     }
                 }
@@ -220,6 +256,7 @@ fun AssistantRootScreen(
                     isBusy = isBusy,
                     isListening = speechState.isListening,
                     isFollowUpListening = speechState.isFollowUpListening,
+                    isFollowUpContinuous = speechState.isFollowUpContinuous,
                     followUpRemainingSec = speechState.followUpRemainingSec,
                     partialTranscript = speechState.partialTranscript,
                     speechError = speechState.lastError,
@@ -231,6 +268,7 @@ fun AssistantRootScreen(
                     errorCount = errorCount,
                     onOpenSetupWizard = { showSetupWizard = true },
                     onOpenSettings = { selectedTab = 2 },
+                    onOpenHelpTopic = openHelpTopic,
                     onMicClick = {
                         if (speechState.isListening) {
                             onStopListening()
@@ -267,7 +305,9 @@ fun AssistantRootScreen(
                     porterState = porterState,
                     onOpenSetupWizard = { showSetupWizard = true },
                     onRequestLocationPermission = onRequestLocationPermission,
-                    onToggleWakeWord = onToggleWakeWord
+                    onToggleWakeWord = onToggleWakeWord,
+                    onOpenHelpTopic = openHelpTopic,
+                    onOpenAbout = { showAboutOverlay = true }
                 )
             }
         }
@@ -282,6 +322,7 @@ private fun AssistantHomeTab(
     isBusy: Boolean,
     isListening: Boolean,
     isFollowUpListening: Boolean,
+    isFollowUpContinuous: Boolean,
     followUpRemainingSec: Int,
     partialTranscript: String,
     speechError: String?,
@@ -293,6 +334,7 @@ private fun AssistantHomeTab(
     errorCount: Int,
     onOpenSetupWizard: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenHelpTopic: (String) -> Unit,
     onMicClick: () -> Unit,
     onSendTypedCommand: (String) -> Unit,
     onConfirmPending: () -> Unit,
@@ -533,8 +575,10 @@ private fun AssistantHomeTab(
         if (isListening || partialTranscript.isNotBlank() || !speechError.isNullOrBlank()) {
             val bannerText = when {
                 isListening && partialTranscript.isNotBlank() -> "Listening: \"$partialTranscript\""
+                isListening && isFollowUpListening && isFollowUpContinuous ->
+                    "Follow-up listening (Continuous)... keep talking or tap stop"
                 isListening && isFollowUpListening && followUpRemainingSec > 0 ->
-                    "Follow-up listening (${followUpRemainingSec}s)... keep talking or tap stop"
+                    "Follow-up listening (${AppPreferences.formatFollowUpTimeout(followUpRemainingSec)})... keep talking or tap stop"
                 isListening && isFollowUpListening -> "Follow-up listening... speak now"
                 isListening -> "Listening... speak now"
                 !speechError.isNullOrBlank() -> speechError
@@ -573,21 +617,27 @@ private fun AssistantHomeTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val timingActive = convEnabled && convTimeoutSec > 0
-                FilterChip(
-                    selected = timingActive,
-                    onClick = { showTimingPicker = !showTimingPicker },
-                    label = {
-                        Text(
-                            text = if (timingActive) {
-                                "Conversation Follow-up: ${convTimeoutSec}s"
-                            } else {
-                                "Conversation Follow-up: Off"
-                            },
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
-                )
+                val timingActive = convEnabled && (convTimeoutSec > 0 || convTimeoutSec == AppPreferences.CONVERSATION_TIMEOUT_CONTINUOUS)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FilterChip(
+                        selected = timingActive,
+                        onClick = { showTimingPicker = true },
+                        label = {
+                            Text(
+                                text = if (timingActive) {
+                                    "Follow-up: ${AppPreferences.formatFollowUpTimeout(convTimeoutSec)}"
+                                } else {
+                                    "Follow-up: Off"
+                                },
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    )
+                    InfoIconButton(
+                        topicId = HelpContent.TOPIC_FOLLOW_UP_TIMING,
+                        onOpenHelpTopic = onOpenHelpTopic
+                    )
+                }
                 if (isSpeaking) {
                     TextButton(onClick = { app.ttsManager.stop() }) {
                         Text("Mute TTS", style = MaterialTheme.typography.labelSmall)
@@ -596,37 +646,19 @@ private fun AssistantHomeTab(
             }
 
             if (showTimingPicker) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(bottom = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AppPreferences.CONVERSATION_TIMEOUT_PRESETS.forEach { sec ->
-                        val isSelected = if (sec == 0) {
-                            !convEnabled || convTimeoutSec == 0
-                        } else {
-                            convEnabled && convTimeoutSec == sec
+                FollowUpTimingDialog(
+                    currentEnabled = convEnabled,
+                    currentSec = convTimeoutSec,
+                    onApply = { enabled, sec ->
+                        convEnabled = enabled
+                        app.preferences.conversationModeEnabled = enabled
+                        if (enabled) {
+                            convTimeoutSec = sec
+                            app.preferences.conversationFollowUpTimeoutSec = sec
                         }
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = {
-                                if (sec == 0) {
-                                    convEnabled = false
-                                    app.preferences.conversationModeEnabled = false
-                                } else {
-                                    convEnabled = true
-                                    convTimeoutSec = sec
-                                    app.preferences.conversationModeEnabled = true
-                                    app.preferences.conversationFollowUpTimeoutSec = sec
-                                }
-                                showTimingPicker = false
-                            },
-                            label = { Text(if (sec == 0) "Off" else "${sec}s") }
-                        )
-                    }
-                }
+                    },
+                    onDismiss = { showTimingPicker = false }
+                )
             }
 
             Row(
@@ -767,12 +799,22 @@ private fun SettingsTab(
     porterState: PorterUiState,
     onOpenSetupWizard: () -> Unit,
     onRequestLocationPermission: () -> Unit,
-    onToggleWakeWord: (Boolean) -> Unit
+    onToggleWakeWord: (Boolean) -> Unit,
+    onOpenHelpTopic: (String) -> Unit,
+    onOpenAbout: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tdError by app.tdLibManager.lastError.collectAsState()
     val wakeStatus by WakeWordForegroundService.lastStatus.collectAsState()
+
+    // Default Digital Assistant live status
+    var isDefaultAssistant by remember {
+        mutableStateOf(com.assistant.gemini.voice.DefaultAssistantHelper.isDefaultAssistant(context))
+    }
+    var currentDefaultAssistantName by remember {
+        mutableStateOf(com.assistant.gemini.voice.DefaultAssistantHelper.currentDefaultAssistantLabel(context))
+    }
 
     // Trigger preferences
     var buttonTrigger by remember { mutableStateOf(app.preferences.buttonTriggerType) }
@@ -827,17 +869,28 @@ private fun SettingsTab(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Setup Guide Card
+        // 1. Setup Guide, Searchable Help & About Card
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Prerequisite Setup Guide", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("Setup Guide, Help & Limitations", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Step-by-step instructions for permissions, Gemini/OpenRouter keys, Telegram TDLib, Accessibility, and OsmAnd.",
+                    "Step-by-step setup wizard, searchable internal Help documentation, privileged-access limitations, and battery warnings.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Button(onClick = onOpenSetupWizard) {
-                    Text("Open Guided Setup Wizard")
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(onClick = onOpenSetupWizard) {
+                        Text("Setup Wizard")
+                    }
+                    OutlinedButton(onClick = { onOpenHelpTopic(HelpContent.TOPIC_DEFAULT_ASSISTANT_DSP) }) {
+                        Text("Searchable Help")
+                    }
+                    OutlinedButton(onClick = onOpenAbout) {
+                        Text("About & Limitations")
+                    }
                 }
             }
         }
@@ -845,7 +898,7 @@ private fun SettingsTab(
         // Appearance: Theme Mode, OLED Black & Custom Accent Color Picker
         AppearanceAndThemeCard(app = app)
 
-        // 2. Triggers: Hardware Button & Customizable Voice Wake Phrase
+        // 2. Default Digital Assistant, Google DSP & Triggers (Button & Voice)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -853,14 +906,66 @@ private fun SettingsTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Triggers (Button & Voice)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Text("Default Assistant & Triggers", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        InfoIconButton(
+                            topicId = HelpContent.TOPIC_DEFAULT_ASSISTANT_DSP,
+                            onOpenHelpTopic = onOpenHelpTopic
+                        )
+                    }
                     StatusPill(
-                        label = if (wakeWordRunning) "Wake On" else buttonTrigger.label,
-                        ok = wakeWordRunning || buttonTrigger != ButtonTriggerType.NONE
+                        label = if (isDefaultAssistant) "Default AI" else if (wakeWordRunning) "Wake On" else buttonTrigger.label,
+                        ok = isDefaultAssistant || wakeWordRunning || buttonTrigger != ButtonTriggerType.NONE
                     )
                 }
 
-                Text("Hardware Button Trigger", style = MaterialTheme.typography.labelLarge)
+                // Default Digital Assistant & Google DSP section
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Android Default Digital Assistant: $currentDefaultAssistantName",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "• Set this app as Default Digital Assistant to trigger it with Power-button long-press, corner swipe, or Bluetooth headset buttons.\n" +
+                            "• Want Google's low-power hardware DSP ('Hey Google')? Android restricts DSP hotword APIs strictly to OEM system-signed apps, so keep Google/Gemini as Default and use 'Hey Google, open Assistant's Assistant' + Volume Trigger / Wake Phrase below as secondary.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(onClick = {
+                            com.assistant.gemini.voice.DefaultAssistantHelper.openDefaultAssistantSettings(context)
+                        }) {
+                            Text(if (isDefaultAssistant) "Manage Default Assistant" else "Set as Default AI")
+                        }
+                        OutlinedButton(onClick = {
+                            isDefaultAssistant = com.assistant.gemini.voice.DefaultAssistantHelper.isDefaultAssistant(context)
+                            currentDefaultAssistantName = com.assistant.gemini.voice.DefaultAssistantHelper.currentDefaultAssistantLabel(context)
+                        }) {
+                            Text("Refresh Status")
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.background)
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Hardware Button Trigger", style = MaterialTheme.typography.labelLarge)
+                    InfoIconButton(
+                        topicId = HelpContent.TOPIC_TRIGGERS,
+                        onOpenHelpTopic = onOpenHelpTopic
+                    )
+                }
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -901,9 +1006,9 @@ private fun SettingsTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Hands-Free Voice Wake Phrase", fontWeight = FontWeight.Medium)
+                        Text("Hands-Free Voice Wake Phrase (Secondary)", fontWeight = FontWeight.Medium)
                         Text(
-                            text = if (wakeWordRunning) wakeStatus else "Listen continuously for your custom phrase (e.g. \"okay Friday\").",
+                            text = if (wakeWordRunning) wakeStatus else "Listen continuously for your custom phrase (e.g. \"okay Friday\"). Note: Higher battery use.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -974,7 +1079,17 @@ private fun SettingsTab(
         // 3. AI Provider Card (Cloud Gemini, OpenRouter, On-Device Gemini Nano, or Downloadable Offline Model)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("AI Provider & Model", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("AI Provider & Model", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    InfoIconButton(
+                        topicId = if (selectedProvider == AiProvider.LOCAL_OFFLINE) {
+                            HelpContent.TOPIC_OFFLINE_MODELS
+                        } else {
+                            HelpContent.TOPIC_AI_PROVIDERS
+                        },
+                        onOpenHelpTopic = onOpenHelpTopic
+                    )
+                }
 
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1092,6 +1207,18 @@ private fun SettingsTab(
             }
         }
 
+        // 3B. Onboard AI Learning & Memory Database + Google Drive Sync (Separate from Settings Backup)
+        AiLearningMemoryAndDriveCard(
+            app = app,
+            onOpenHelpTopic = onOpenHelpTopic
+        )
+
+        // 3C. Settings & App Configuration Backup / Restore (Local, Drive, Nextcloud, MEGA)
+        SettingsBackupAndRestoreCard(
+            app = app,
+            onOpenHelpTopic = onOpenHelpTopic
+        )
+
         // 4. Porter (ADB / Shizuku Privileged Control)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1100,7 +1227,13 @@ private fun SettingsTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Porter (ADB / Shizuku Control)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Text("Porter (ADB / Shizuku Control)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        InfoIconButton(
+                            topicId = HelpContent.TOPIC_PORTER_SHIZUKU,
+                            onOpenHelpTopic = onOpenHelpTopic
+                        )
+                    }
                     StatusPill(
                         label = porterState.statusLabel,
                         ok = porterState.isReady
@@ -1211,7 +1344,13 @@ private fun SettingsTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Tasker Integration", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Text("Tasker Integration", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        InfoIconButton(
+                            topicId = HelpContent.TOPIC_TASKER,
+                            onOpenHelpTopic = onOpenHelpTopic
+                        )
+                    }
                     StatusPill(
                         label = when {
                             !taskerInstalled -> "Not Installed"
@@ -1360,7 +1499,13 @@ private fun SettingsTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Telegram & Accessibility", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Text("Telegram & Accessibility", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        InfoIconButton(
+                            topicId = HelpContent.TOPIC_TELEGRAM_ACCESSIBILITY,
+                            onOpenHelpTopic = onOpenHelpTopic
+                        )
+                    }
                     StatusPill(
                         label = when (tdAuthState) {
                             is TdAuthUiState.Ready -> tdAuthState.userDisplayName
@@ -1579,7 +1724,13 @@ private fun SettingsTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("OsmAnd Navigation", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Text("OsmAnd Navigation", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        InfoIconButton(
+                            topicId = HelpContent.TOPIC_OSMAND,
+                            onOpenHelpTopic = onOpenHelpTopic
+                        )
+                    }
                     StatusPill(
                         label = osmandPkg ?: "Not Installed",
                         ok = osmandPkg != null
@@ -1675,7 +1826,13 @@ private fun SettingsTab(
 
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Voice, TTS & Conversation Timing", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Voice, TTS & Conversation Timing", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    InfoIconButton(
+                        topicId = HelpContent.TOPIC_FOLLOW_UP_TIMING,
+                        onOpenHelpTopic = onOpenHelpTopic
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1846,22 +2003,27 @@ private fun SettingsTab(
                 }
 
                 if (convModeEnabled) {
-                    Text("Follow-Up Listening Window", style = MaterialTheme.typography.labelLarge)
                     Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AppPreferences.CONVERSATION_TIMEOUT_PRESETS.filter { it > 0 }.forEach { sec ->
-                            FilterChip(
-                                selected = convTimeoutSec == sec,
-                                onClick = {
-                                    convTimeoutSec = sec
-                                    app.preferences.conversationFollowUpTimeoutSec = sec
-                                },
-                                label = { Text("${sec}s") }
-                            )
-                        }
+                        Text("Follow-Up Listening Window", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = AppPreferences.formatFollowUpTimeout(convTimeoutSec),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
+                    FollowUpTimingScrollSelector(
+                        selectedSec = convTimeoutSec,
+                        includeOffOption = false,
+                        onSelect = { sec ->
+                            convTimeoutSec = sec
+                            app.preferences.conversationFollowUpTimeoutSec = sec
+                        }
+                    )
                 }
 
                 Row(
@@ -1897,7 +2059,7 @@ private fun SettingsTab(
             porterState = porterState
         )
 
-        // 9. App Updates via GitHub Releases
+        // 10. App Updates via GitHub Releases
         var githubRepo by remember { mutableStateOf(app.preferences.githubRepo) }
         var isCheckingUpdate by remember { mutableStateOf(false) }
         var updateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
@@ -1988,6 +2150,32 @@ private fun SettingsTab(
                     }
 
                     null -> Unit
+                }
+            }
+        }
+
+        // 11. About, Limitations & Battery Warnings Card
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("About, Limitations & Battery Guide", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    InfoIconButton(
+                        topicId = HelpContent.TOPIC_LIMITATIONS_DEVICES,
+                        onOpenHelpTopic = onOpenHelpTopic
+                    )
+                }
+                Text(
+                    text = "Assistant's Assistant v${BuildConfig.VERSION_NAME} (GPL-3.0). Read privileged-access limitations (Porter/Shizuku, ADB, Tasker, Accessibility, DSP hotword), non-Pixel device warnings, and battery impact details.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onOpenAbout) {
+                        Text("Open About & Limitations")
+                    }
+                    OutlinedButton(onClick = { onOpenHelpTopic(HelpContent.TOPIC_LIMITATIONS_DEVICES) }) {
+                        Text("Search Help")
+                    }
                 }
             }
         }
