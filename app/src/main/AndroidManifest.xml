@@ -51,6 +51,9 @@
         <package android:name="eu.darken.porter" />
         <package android:name="moe.shizuku.privileged.api" />
 
+        <!-- Android AICore (On-Device Gemini Nano) -->
+        <package android:name="com.google.android.aicore" />
+
         <!-- Launchable apps for Apps tab & open_app tool -->
         <intent>
             <action android:name="android.intent.action.MAIN" />

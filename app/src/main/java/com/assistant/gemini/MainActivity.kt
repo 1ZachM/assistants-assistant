@@ -147,6 +147,9 @@ class MainActivity : ComponentActivity() {
         isActivityResumed = true
         refreshPermissionStates()
         app.porterController.refreshAvailability()
+        if (app.preferences.wakeWordEnabled && !WakeWordForegroundService.isRunning.value) {
+            app.syncWakeWordService()
+        }
     }
 
     override fun onPause() {

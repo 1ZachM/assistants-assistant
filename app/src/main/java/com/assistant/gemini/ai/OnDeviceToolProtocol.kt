@@ -10,10 +10,14 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 
 /**
- * Compact prompt builder and JSON tool-call bridge shared by on-device AI backends
- * (ML Kit Gemini Nano and LiteRT-LM local models).
+ * Compact prompt builder and intent-gated JSON tool-call bridge shared by on-device AI backends
+ * (ML Kit Gemini Nano and LiteRT-LM local models like Qwen3 0.6B and Gemma 4 E2B).
  *
- * Small on-device models work best with a short, explicit tool grammar and bounded history.
+ * Key design rule for small on-device models (0.6B–4B):
+ * - NEVER inject tool JSON schemas into normal conversational turns (otherwise tiny models
+ *   over-trigger random tools like `navigate_osmand` on ordinary questions).
+ * - Only expose the specific tool(s) matching the user's explicit intent, AND validate parsed
+ *   tool calls against those candidate tools before executing.
  */
 object OnDeviceToolProtocol {
 
@@ -21,18 +25,6 @@ object OnDeviceToolProtocol {
         ignoreUnknownKeys = true
         isLenient = true
     }
-
-    private val KNOWN_TOOLS = setOf(
-        AssistantTools.TOOL_TOGGLE_FLASHLIGHT,
-        AssistantTools.TOOL_OPEN_APP,
-        AssistantTools.TOOL_NAVIGATE_OSMAND,
-        AssistantTools.TOOL_CONTROL_OSMAND,
-        AssistantTools.TOOL_SEND_TELEGRAM,
-        AssistantTools.TOOL_LIST_TASKER_TASKS,
-        AssistantTools.TOOL_RUN_TASKER_TASK,
-        AssistantTools.TOOL_PORTER_ACTION,
-        AssistantTools.TOOL_SCREEN_ACTION
-    )
 
     private val THINK_BLOCK_REGEX = Regex(
         pattern = """<(think|thought)>[\s\S]*?</\1>""",
@@ -44,37 +36,132 @@ object OnDeviceToolProtocol {
         option = RegexOption.IGNORE_CASE
     )
 
-    fun buildCompactSystemPrompt(baseSystemInstruction: String): String {
-        val enabledAppsHint = baseSystemInstruction
-            .lineSequence()
-            .filter { it.trimStart().startsWith("- ") && it.contains("(pkg:") }
-            .take(12)
-            .joinToString("\n")
+    private val FLASHLIGHT_REGEX = Regex(
+        """\b(flashlight|torch|flash\s*light)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val OSMAND_NAV_REGEX = Regex(
+        """\b(navigate|navigation|directions?|route\s+to|drive\s+to|take\s+me\s+to|osmand|osm\s*and|stop\s+nav\w*|cancel\s+nav\w*)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val TELEGRAM_REGEX = Regex(
+        """\b(telegram|text\s+\w+|send\s+a?\s*message|message\s+\w+)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val TASKER_REGEX = Regex(
+        """\b(tasker|run\s+(?:my\s+)?task|list\s+(?:my\s+)?tasks|routine)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val OPEN_APP_REGEX = Regex(
+        """\b(open|launch|start|switch\s+to)\s+[a-z0-9]""",
+        RegexOption.IGNORE_CASE
+    )
+    private val PORTER_REGEX = Regex(
+        """\b(porter|shizuku|wi-?fi|bluetooth|force\s*stop|kill\s+app|brightness|airplane|shell|adb|setting|keyevent|mute|unmute|volume)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SCREEN_REGEX = Regex(
+        """\b(read\s+(?:the\s+)?screen|what(?:'s|s| is)\s+on\s+(?:my\s+)?screen|tap\s+|click\s+|scroll\s+(?:up|down)|go\s+back|press\s+home)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val TOOL_DOCS = mapOf(
+        AssistantTools.TOOL_TOGGLE_FLASHLIGHT to
+            """- toggle_flashlight: {"enabled": true|false}""",
+        AssistantTools.TOOL_OPEN_APP to
+            """- open_app: {"app_name": "<app name>"}""",
+        AssistantTools.TOOL_NAVIGATE_OSMAND to
+            """- navigate_osmand: {"destination": "<place>", "profile": "car|pedestrian|bicycle"}""",
+        AssistantTools.TOOL_CONTROL_OSMAND to
+            """- control_osmand: {"action": "pause_navigation|resume_navigation|stop_navigation|show_location"}""",
+        AssistantTools.TOOL_SEND_TELEGRAM to
+            """- send_telegram_message: {"recipient": "<name>", "message": "<text>", "send_immediately": false}""",
+        AssistantTools.TOOL_LIST_TASKER_TASKS to
+            """- list_tasker_tasks: {}""",
+        AssistantTools.TOOL_RUN_TASKER_TASK to
+            """- run_tasker_task: {"task_name": "<task name>"}""",
+        AssistantTools.TOOL_PORTER_ACTION to
+            """- porter_device_action: {"action": "toggle_wifi|toggle_bluetooth|force_stop_app|shell|get_setting|put_setting|input_keyevent", ...}""",
+        AssistantTools.TOOL_SCREEN_ACTION to
+            """- screen_action: {"action": "read_screen|click_text|scroll_down|scroll_up|back|home", "text": "..."}"""
+    )
+
+    fun extractLatestUserText(history: List<AiTurn>): String =
+        history.lastOrNull { it is AiTurn.User }?.let { (it as AiTurn.User).text }.orEmpty()
+
+    /**
+     * Returns only the phone tools that plausibly match [userText].
+     * Returns an empty set for ordinary questions / conversation so tiny local models
+     * never hallucinate phone actions (such as launching OsmAnd on every prompt).
+     */
+    fun detectCandidateTools(userText: String): Set<String> {
+        val text = userText.trim()
+        if (text.isEmpty()) return emptySet()
+
+        val tools = linkedSetOf<String>()
+        if (FLASHLIGHT_REGEX.containsMatchIn(text)) {
+            tools += AssistantTools.TOOL_TOGGLE_FLASHLIGHT
+        }
+        if (OSMAND_NAV_REGEX.containsMatchIn(text)) {
+            tools += AssistantTools.TOOL_NAVIGATE_OSMAND
+            tools += AssistantTools.TOOL_CONTROL_OSMAND
+        }
+        if (TELEGRAM_REGEX.containsMatchIn(text)) {
+            tools += AssistantTools.TOOL_SEND_TELEGRAM
+        }
+        if (TASKER_REGEX.containsMatchIn(text)) {
+            tools += AssistantTools.TOOL_LIST_TASKER_TASKS
+            tools += AssistantTools.TOOL_RUN_TASKER_TASK
+        }
+        if (OPEN_APP_REGEX.containsMatchIn(text)) {
+            tools += AssistantTools.TOOL_OPEN_APP
+        }
+        if (PORTER_REGEX.containsMatchIn(text)) {
+            tools += AssistantTools.TOOL_PORTER_ACTION
+        }
+        if (SCREEN_REGEX.containsMatchIn(text)) {
+            tools += AssistantTools.TOOL_SCREEN_ACTION
+        }
+        return tools
+    }
+
+    fun buildCompactSystemPrompt(
+        baseSystemInstruction: String,
+        latestUserText: String = ""
+    ): String {
+        val candidates = detectCandidateTools(latestUserText)
+
+        if (candidates.isEmpty()) {
+            return "You are Assistant's Assistant, a concise, helpful on-device Android voice assistant. " +
+                "Answer naturally in plain English in 1-3 short sentences. Do NOT output JSON or call any tools."
+        }
+
+        val enabledAppsHint = if (AssistantTools.TOOL_OPEN_APP in candidates) {
+            baseSystemInstruction
+                .lineSequence()
+                .filter { it.trimStart().startsWith("- ") && it.contains("(pkg:") }
+                .take(10)
+                .joinToString("\n")
+        } else {
+            ""
+        }
 
         return buildString {
-            appendLine("You are Assistant's Assistant, a concise, helpful on-device Android voice assistant.")
-            appendLine("Keep spoken replies short (1-2 sentences).")
-            appendLine()
-            appendLine("To run a phone action, reply ONLY with a single JSON object (no extra text):")
+            appendLine("You are Assistant's Assistant, a concise on-device Android voice assistant.")
+            appendLine("If the user wants one of the phone actions below, reply ONLY with a single JSON object:")
             appendLine("""{"tool":"<tool_name>","args":{...}}""")
+            appendLine("Otherwise reply normally in 1-2 short plain-English sentences without JSON.")
             appendLine()
-            appendLine("Available tools:")
-            appendLine("""- toggle_flashlight: {"enabled": true|false} (use for flashlight/torch)""")
-            appendLine("""- open_app: {"app_name": "<name>"}""")
-            appendLine("""- navigate_osmand: {"destination": "<place>", "profile": "car|pedestrian|bicycle"}""")
-            appendLine("""- send_telegram_message: {"recipient": "<name>", "message": "<text>", "send_immediately": false}""")
-            appendLine("""- list_tasker_tasks: {}""")
-            appendLine("""- run_tasker_task: {"task_name": "<name>"}""")
-            appendLine("""- porter_device_action: {"action": "toggle_wifi|toggle_bluetooth|force_stop_app|shell|get_setting|put_setting|input_keyevent", ...}""")
-            appendLine("""- screen_action: {"action": "read_screen|click_text|scroll_down|scroll_up|back|home", "text": "..."}""")
+            appendLine("Tools for this request:")
+            candidates.forEach { name ->
+                TOOL_DOCS[name]?.let { appendLine(it) }
+            }
             if (enabledAppsHint.isNotBlank()) {
                 appendLine()
                 appendLine("Selected user apps:")
                 appendLine(enabledAppsHint)
             }
-            appendLine()
-            append("If no phone tool is needed, reply normally in plain text.")
-        }
+        }.trim()
     }
 
     /**
@@ -87,8 +174,15 @@ object OnDeviceToolProtocol {
         maxTurns: Int = 8
     ): String {
         val recent = if (history.size > maxTurns) history.takeLast(maxTurns) else history
+        val latestUser = extractLatestUserText(recent)
+        val afterToolResult = recent.lastOrNull() is AiTurn.ToolResult
         return buildString {
-            appendLine(buildCompactSystemPrompt(systemInstruction))
+            appendLine(
+                buildCompactSystemPrompt(
+                    baseSystemInstruction = systemInstruction,
+                    latestUserText = if (afterToolResult) "" else latestUser
+                )
+            )
             appendLine()
             appendLine("Conversation:")
             for (turn in recent) {
@@ -132,36 +226,48 @@ object OnDeviceToolProtocol {
                     }
                 }
             }
-            append("Respond concisely to the latest User message or Tool result above.")
+            append("Respond concisely to the latest message above.")
         }.trim()
     }
 
     /**
-     * Strips model thinking tags and detects either a structured tool-call JSON block
-     * or a normal spoken text reply.
+     * Strips model thinking tags and detects either a validated tool-call JSON block
+     * (only if matching [latestUserText]'s candidate tools!) or a normal spoken text reply.
      */
-    fun parseModelOutput(rawOutput: String): AiReply {
+    fun parseModelOutput(rawOutput: String, latestUserText: String = ""): AiReply {
         val cleaned = THINK_BLOCK_REGEX.replace(rawOutput, "").trim()
         if (cleaned.isEmpty()) {
             return AiReply.Error("On-device model returned an empty response.")
         }
 
-        val jsonCandidate = extractToolJsonCandidate(cleaned)
-        if (jsonCandidate != null) {
-            val parsedCall = tryParseToolCall(jsonCandidate)
-            if (parsedCall != null) {
-                return AiReply.ToolCalls(calls = listOf(parsedCall))
+        val allowedTools = if (latestUserText.isBlank()) {
+            TOOL_DOCS.keys
+        } else {
+            detectCandidateTools(latestUserText)
+        }
+
+        if (allowedTools.isNotEmpty()) {
+            val jsonCandidate = extractToolJsonCandidate(cleaned)
+            if (jsonCandidate != null) {
+                val parsedCall = tryParseToolCall(jsonCandidate, allowedTools)
+                if (parsedCall != null) {
+                    return AiReply.ToolCalls(calls = listOf(parsedCall))
+                }
             }
         }
 
-        return AiReply.Text(cleaned)
+        // If a tiny model still emitted raw tool JSON for a disallowed tool, strip it cleanly
+        val stripped = if (cleaned.startsWith("{") && cleaned.contains("\"tool\"")) {
+            "I'm here! How can I help?"
+        } else {
+            cleaned
+        }
+        return AiReply.Text(stripped)
     }
 
     private fun extractToolJsonCandidate(text: String): String? {
-        // 1. Check fenced ```json { ... } ``` block
         CODE_FENCE_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { return it.trim() }
 
-        // 2. Check raw JSON object anywhere in the response when it contains "tool"
         val start = text.indexOf('{')
         val end = text.lastIndexOf('}')
         if (start >= 0 && end > start) {
@@ -173,13 +279,13 @@ object OnDeviceToolProtocol {
         return null
     }
 
-    private fun tryParseToolCall(jsonStr: String): AiToolCall? = runCatching {
+    private fun tryParseToolCall(jsonStr: String, allowedTools: Set<String>): AiToolCall? = runCatching {
         val obj = json.parseToJsonElement(jsonStr).jsonObject
         val toolName = (obj["tool"]?.jsonPrimitive?.contentOrNull
             ?: obj["name"]?.jsonPrimitive?.contentOrNull)
             ?.trim()
             .orEmpty()
-        if (toolName !in KNOWN_TOOLS) return null
+        if (toolName !in allowedTools) return null
 
         val args: JsonObject = obj["args"]?.jsonObject
             ?: obj["arguments"]?.jsonObject

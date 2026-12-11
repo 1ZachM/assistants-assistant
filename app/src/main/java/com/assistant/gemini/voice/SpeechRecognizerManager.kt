@@ -2,6 +2,7 @@ package com.assistant.gemini.voice
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -27,6 +28,8 @@ data class SpeechUiState(
 class SpeechRecognizerManager(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
+    private var usingOnDeviceRecognizer = false
+    private var forceCloudFallback = false
 
     private val _state = MutableStateFlow(SpeechUiState())
     val state: StateFlow<SpeechUiState> = _state.asStateFlow()
@@ -57,7 +60,11 @@ class SpeechRecognizerManager(private val context: Context) {
         }
     }
 
-    fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(context)
+    fun isAvailable(): Boolean {
+        val onDeviceOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        return onDeviceOk || SpeechRecognizer.isRecognitionAvailable(context)
+    }
 
     fun startListening(
         onResult: (String) -> Unit,
@@ -86,7 +93,7 @@ class SpeechRecognizerManager(private val context: Context) {
                 speechDetectedInSession = false
                 recoveryRetryCount = 0
 
-                startRecognizerInternal()
+                startRecognizerInternal(forceRecreate = false)
             }
         }
     }
@@ -123,10 +130,14 @@ class SpeechRecognizerManager(private val context: Context) {
         }
     }
 
-    private fun startRecognizerInternal() {
+    private fun startRecognizerInternal(forceRecreate: Boolean) {
         clearTimers()
         val sessionToken = ++activeSessionToken
-        recreateRecognizer(sessionToken)
+        if (forceRecreate || recognizer == null) {
+            recreateRecognizer(sessionToken)
+        } else {
+            attachListener(recognizer!!, sessionToken)
+        }
 
         val completeSilenceMs = if (currentIsFollowUp) {
             (currentFollowUpTimeoutSec * 1000L).coerceIn(3000L, 15000L)
@@ -188,126 +199,164 @@ class SpeechRecognizerManager(private val context: Context) {
         pendingRetryRunnable = null
     }
 
+    private fun createRecognizerInstance(): SpeechRecognizer {
+        if (!forceCloudFallback &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(context.applicationContext)
+        ) {
+            val onDevice = runCatching {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context.applicationContext)
+            }.getOrNull()
+            if (onDevice != null) {
+                usingOnDeviceRecognizer = true
+                AppLogger.info("Speech", "Using Android On-Device SpeechRecognizer (offline-capable).")
+                return onDevice
+            }
+        }
+        usingOnDeviceRecognizer = false
+        AppLogger.info("Speech", "Using standard Android SpeechRecognizer.")
+        return SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+    }
+
     private fun recreateRecognizer(sessionToken: Long) {
         runCatching {
             recognizer?.cancel()
             recognizer?.destroy()
         }
-        recognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext).apply {
-            setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {
-                    if (sessionToken != activeSessionToken) return
-                    _state.value = _state.value.copy(isListening = true, lastError = null)
+        val instance = createRecognizerInstance()
+        recognizer = instance
+        attachListener(instance, sessionToken)
+    }
+
+    private fun attachListener(instance: SpeechRecognizer, sessionToken: Long) {
+        instance.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                if (sessionToken != activeSessionToken) return
+                _state.value = _state.value.copy(isListening = true, lastError = null)
+            }
+
+            override fun onBeginningOfSpeech() {
+                if (sessionToken != activeSessionToken) return
+                speechDetectedInSession = true
+                clearTimers()
+            }
+
+            override fun onRmsChanged(rmsdB: Float) {
+                if (sessionToken != activeSessionToken) return
+                _state.value = _state.value.copy(rmsDb = rmsdB.coerceIn(0f, 12f))
+            }
+
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+            override fun onEndOfSpeech() {
+                if (sessionToken != activeSessionToken) return
+                clearTimers()
+                _state.value = _state.value.copy(isListening = false, rmsDb = 0f)
+            }
+
+            override fun onError(error: Int) {
+                // Ignore stale error callbacks fired by an old cancelled/destroyed recognizer
+                if (sessionToken != activeSessionToken) return
+                clearTimers()
+
+                // If on-device speech lacks a language pack on this device, automatically fall back to standard recognizer
+                if (usingOnDeviceRecognizer &&
+                    (error == ERROR_LANGUAGE_UNAVAILABLE || error == ERROR_LANGUAGE_NOT_SUPPORTED) &&
+                    !forceCloudFallback
+                ) {
+                    forceCloudFallback = true
+                    activeSessionToken++
+                    AppLogger.warn("Speech", "On-device speech pack unavailable (code $error); switching to standard recognizer.")
+                    val retry = Runnable {
+                        pendingRetryRunnable = null
+                        startRecognizerInternal(forceRecreate = true)
+                    }
+                    pendingRetryRunnable = retry
+                    mainHandler.postDelayed(retry, 250L)
+                    return
                 }
 
-                override fun onBeginningOfSpeech() {
-                    if (sessionToken != activeSessionToken) return
+                // Auto-recover from transient Android 12-17 RecognitionService disconnect / busy
+                val isRecoverable = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                    error == ERROR_SERVER_DISCONNECTED ||
+                    error == SpeechRecognizer.ERROR_CLIENT
+                if (isRecoverable && recoveryRetryCount < MAX_RECOVERY_RETRIES) {
+                    recoveryRetryCount++
+                    activeSessionToken++
+                    // If standard recognizer hit server disconnect on retry 2+, try flipping backend if possible
+                    val backoffMs = when (recoveryRetryCount) {
+                        1 -> 550L
+                        2 -> 1050L
+                        else -> 1550L
+                    }
+                    AppLogger.warn(
+                        "Speech",
+                        "SpeechRecognizer ${mapSpeechError(error)} (code $error, retry $recoveryRetryCount/$MAX_RECOVERY_RETRIES in ${backoffMs}ms)."
+                    )
+                    WakeWordForegroundService.pauseAndReleaseRecognizer {
+                        val retry = Runnable {
+                            pendingRetryRunnable = null
+                            startRecognizerInternal(forceRecreate = true)
+                        }
+                        pendingRetryRunnable = retry
+                        mainHandler.postDelayed(retry, backoffMs)
+                    }
+                    return
+                }
+
+                // In conversational follow-up mode, silence / no match / disconnect closes cleanly
+                if (currentIsFollowUp &&
+                    (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                        error == ERROR_SERVER_DISCONNECTED ||
+                        error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
+                ) {
+                    AppLogger.info("Speech", "Follow-up window closed cleanly (code $error).")
+                    _state.value = SpeechUiState(isListening = false)
+                    onSilentTimeoutCallback?.invoke()
+                    return
+                }
+
+                val message = mapSpeechError(error)
+                if (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH) {
+                    AppLogger.info("Speech", "$message (code $error)")
+                } else {
+                    AppLogger.error("Speech", "$message (code $error)")
+                }
+                _state.value = SpeechUiState(isListening = false, lastError = message)
+                onErrorCallback?.invoke(message)
+            }
+
+            override fun onResults(results: Bundle?) {
+                if (sessionToken != activeSessionToken) return
+                clearTimers()
+                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                val transcript = matches?.firstOrNull()?.trim().orEmpty()
+                _state.value = SpeechUiState(isListening = false, partialTranscript = transcript)
+                if (transcript.isNotEmpty()) {
+                    onFinalResult?.invoke(transcript)
+                } else if (currentIsFollowUp) {
+                    onSilentTimeoutCallback?.invoke()
+                } else {
+                    onErrorCallback?.invoke("Didn't catch anything. Try speaking again.")
+                }
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                if (sessionToken != activeSessionToken) return
+                val partial = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    .orEmpty()
+                if (partial.isNotBlank()) {
                     speechDetectedInSession = true
                     clearTimers()
+                    _state.value = _state.value.copy(partialTranscript = partial)
                 }
+            }
 
-                override fun onRmsChanged(rmsdB: Float) {
-                    if (sessionToken != activeSessionToken) return
-                    _state.value = _state.value.copy(rmsDb = rmsdB.coerceIn(0f, 12f))
-                }
-
-                override fun onBufferReceived(buffer: ByteArray?) = Unit
-
-                override fun onEndOfSpeech() {
-                    if (sessionToken != activeSessionToken) return
-                    clearTimers()
-                    _state.value = _state.value.copy(isListening = false, rmsDb = 0f)
-                }
-
-                override fun onError(error: Int) {
-                    // Ignore stale error callbacks fired by an old cancelled/destroyed recognizer
-                    if (sessionToken != activeSessionToken) return
-                    clearTimers()
-
-                    // Auto-recover from transient Android 12-17 RecognitionService disconnect / busy
-                    val isRecoverable = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
-                        error == ERROR_SERVER_DISCONNECTED ||
-                        error == SpeechRecognizer.ERROR_CLIENT
-                    if (isRecoverable && recoveryRetryCount < MAX_RECOVERY_RETRIES) {
-                        recoveryRetryCount++
-                        // Invalidate current token immediately so tearing down this recognizer
-                        // cannot fire a second overlapping onError(8) into the retry queue.
-                        activeSessionToken++
-                        val backoffMs = when (recoveryRetryCount) {
-                            1 -> 650L
-                            2 -> 1150L
-                            else -> 1650L
-                        }
-                        AppLogger.warn(
-                            "Speech",
-                            "SpeechRecognizer ${mapSpeechError(error)} (code $error, retry $recoveryRetryCount/$MAX_RECOVERY_RETRIES in ${backoffMs}ms)."
-                        )
-                        WakeWordForegroundService.pauseAndReleaseRecognizer {
-                            val retry = Runnable {
-                                pendingRetryRunnable = null
-                                startRecognizerInternal()
-                            }
-                            pendingRetryRunnable = retry
-                            mainHandler.postDelayed(retry, backoffMs)
-                        }
-                        return
-                    }
-
-                    // In conversational follow-up mode, silence / no match / disconnect closes cleanly
-                    if (currentIsFollowUp &&
-                        (error == SpeechRecognizer.ERROR_NO_MATCH ||
-                            error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
-                            error == ERROR_SERVER_DISCONNECTED ||
-                            error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
-                    ) {
-                        AppLogger.info("Speech", "Follow-up window closed cleanly (code $error).")
-                        _state.value = SpeechUiState(isListening = false)
-                        onSilentTimeoutCallback?.invoke()
-                        return
-                    }
-
-                    val message = mapSpeechError(error)
-                    // Normal silence or unintelligible audio shouldn't inflate the top Error badge
-                    if (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH) {
-                        AppLogger.info("Speech", "$message (code $error)")
-                    } else {
-                        AppLogger.error("Speech", "$message (code $error)")
-                    }
-                    _state.value = SpeechUiState(isListening = false, lastError = message)
-                    onErrorCallback?.invoke(message)
-                }
-
-                override fun onResults(results: Bundle?) {
-                    if (sessionToken != activeSessionToken) return
-                    clearTimers()
-                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    val transcript = matches?.firstOrNull()?.trim().orEmpty()
-                    _state.value = SpeechUiState(isListening = false, partialTranscript = transcript)
-                    if (transcript.isNotEmpty()) {
-                        onFinalResult?.invoke(transcript)
-                    } else if (currentIsFollowUp) {
-                        onSilentTimeoutCallback?.invoke()
-                    } else {
-                        onErrorCallback?.invoke("Didn't catch anything. Try speaking again.")
-                    }
-                }
-
-                override fun onPartialResults(partialResults: Bundle?) {
-                    if (sessionToken != activeSessionToken) return
-                    val partial = partialResults
-                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
-                        .orEmpty()
-                    if (partial.isNotBlank()) {
-                        speechDetectedInSession = true
-                        clearTimers()
-                        _state.value = _state.value.copy(partialTranscript = partial)
-                    }
-                }
-
-                override fun onEvent(eventType: Int, params: Bundle?) = Unit
-            })
-        }
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+        })
     }
 
     companion object {

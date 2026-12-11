@@ -84,7 +84,7 @@ class AssistantApp : Application() {
         installedAppsRepository = InstalledAppsRepository(this, preferences)
         geminiClient = GeminiClient()
         openRouterClient = OpenRouterClient()
-        geminiNanoClient = GeminiNanoClient()
+        geminiNanoClient = GeminiNanoClient(this)
         offlineModelManager = OfflineModelManager(this, preferences)
         localLiteRtClient = LocalLiteRtClient(preferences, offlineModelManager)
         aiRouterClient = AiRouterClient(
@@ -118,9 +118,8 @@ class AssistantApp : Application() {
         if (preferences.telegramApiId > 0 && preferences.telegramApiHash.isNotBlank()) {
             tdLibManager.start(preferences.telegramApiId, preferences.telegramApiHash)
         }
-
-        // Auto-start hands-free wake word listener if enabled and mic permission is already granted
-        syncWakeWordService()
+        // Note: WakeWordForegroundService is started from MainActivity.onResume() (foreground
+        // eligible state) so Android 14-17 never throws SecurityException on background starts.
     }
 
     fun updateThemeSettings(settings: com.assistant.gemini.ui.ThemeSettings) {

@@ -1,10 +1,15 @@
 package com.assistant.gemini.ai
 
+import android.content.Context
 import com.assistant.gemini.diagnostics.AppLogger
 import com.google.mlkit.genai.common.DownloadStatus
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.prompt.Generation
+import com.google.mlkit.genai.prompt.GenerationConfig
 import com.google.mlkit.genai.prompt.GenerativeModel
+import com.google.mlkit.genai.prompt.ModelConfig
+import com.google.mlkit.genai.prompt.ModelPreference
+import com.google.mlkit.genai.prompt.ModelReleaseStage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +27,8 @@ enum class GeminiNanoAvailability {
 data class GeminiNanoUiState(
     val availability: GeminiNanoAvailability = GeminiNanoAvailability.UNKNOWN,
     val baseModelName: String = "",
+    val selectedProfileLabel: String = "",
+    val diagnosticSummary: String = "",
     val statusMessage: String = "Tap 'Check Status' to verify Pixel / AICore Gemini Nano support.",
     val downloadBytes: Long = 0L,
     val totalDownloadBytes: Long = 0L,
@@ -32,74 +39,180 @@ data class GeminiNanoUiState(
 
 /**
  * On-device Gemini Nano client powered by Google's ML Kit GenAI Prompt API (AICore).
- * Runs 100% locally on supported devices (Pixel 9 / 9 Pro / 9 Pro XL / 10+, Galaxy S25+, etc.)
- * with zero API key and zero extra app storage.
+ * Automatically probes both STABLE and PREVIEW AICore model channels (FULL & FAST) so
+ * Pixel 9 / 9 Pro / 9 Pro XL / 10+ devices work whether running stable AICore or
+ * AICore Developer Preview (e.g. Android 17).
  */
-class GeminiNanoClient {
+class GeminiNanoClient(private val context: Context) {
+
+    private data class CandidateProfile(
+        val label: String,
+        val useDefaultClient: Boolean = false,
+        val releaseStage: Int = ModelReleaseStage.STABLE,
+        val preference: Int = ModelPreference.FULL
+    )
+
+    private val probeProfiles = listOf(
+        CandidateProfile("Stable / Default", useDefaultClient = true),
+        CandidateProfile("Stable / Fast", releaseStage = ModelReleaseStage.STABLE, preference = ModelPreference.FAST),
+        CandidateProfile("Preview / Full", releaseStage = ModelReleaseStage.PREVIEW, preference = ModelPreference.FULL),
+        CandidateProfile("Preview / Fast", releaseStage = ModelReleaseStage.PREVIEW, preference = ModelPreference.FAST)
+    )
 
     private var generativeModel: GenerativeModel? = null
+    private var activeProfileLabel: String = "Stable / Default"
 
     private val _uiState = MutableStateFlow(GeminiNanoUiState())
     val uiState: StateFlow<GeminiNanoUiState> = _uiState.asStateFlow()
+
+    private fun createClientFor(profile: CandidateProfile): GenerativeModel {
+        if (profile.useDefaultClient) {
+            return Generation.getClient()
+        }
+        val mc = ModelConfig.builder().apply {
+            releaseStage = profile.releaseStage
+            preference = profile.preference
+        }.build()
+        val gc = GenerationConfig.Builder().apply {
+            modelConfig = mc
+        }.build()
+        return Generation.getClient(gc)
+    }
+
+    @Synchronized
+    private fun setActiveModel(model: GenerativeModel, profileLabel: String) {
+        if (generativeModel !== model) {
+            runCatching { generativeModel?.close() }
+            generativeModel = model
+        }
+        activeProfileLabel = profileLabel
+    }
 
     @Synchronized
     private fun getOrCreateModel(): GenerativeModel {
         return generativeModel ?: Generation.getClient().also { generativeModel = it }
     }
 
+    private fun getAiCorePackageInfo(): String = runCatching {
+        val info = context.packageManager.getPackageInfo("com.google.android.aicore", 0)
+        "AICore v${info.versionName ?: "installed"}"
+    }.getOrDefault("AICore not found")
+
     suspend fun refreshStatus(): GeminiNanoUiState = withContext(Dispatchers.IO) {
         _uiState.value = _uiState.value.copy(isBusy = true)
-        try {
-            val model = getOrCreateModel()
-            val status = model.checkStatus()
-            val baseName = runCatching { model.getBaseModelName() }.getOrDefault("")
-            val mapped = when (status) {
-                FeatureStatus.AVAILABLE -> GeminiNanoUiState(
-                    availability = GeminiNanoAvailability.AVAILABLE,
-                    baseModelName = baseName,
-                    statusMessage = if (baseName.isNotBlank()) {
-                        "Gemini Nano ready on-device ($baseName)."
-                    } else {
-                        "Gemini Nano ready on-device via AICore."
-                    },
-                    isBusy = false
-                )
+        val aicoreInfo = getAiCorePackageInfo()
+        val trace = mutableListOf(aicoreInfo)
 
-                FeatureStatus.DOWNLOADABLE -> GeminiNanoUiState(
-                    availability = GeminiNanoAvailability.DOWNLOADABLE,
-                    baseModelName = baseName,
-                    statusMessage = "Gemini Nano is supported on this phone and ready to download via Android AICore.",
-                    isBusy = false
-                )
+        var bestModel: GenerativeModel? = null
+        var bestProfile: CandidateProfile? = null
+        var bestStatus: Int = FeatureStatus.UNAVAILABLE
+        var lastErrorDetail: String? = null
 
-                FeatureStatus.DOWNLOADING -> GeminiNanoUiState(
-                    availability = GeminiNanoAvailability.DOWNLOADING,
-                    baseModelName = baseName,
-                    statusMessage = "Android AICore is currently downloading Gemini Nano...",
-                    isBusy = false
-                )
+        for (profile in probeProfiles) {
+            val candidate = runCatching { createClientFor(profile) }.getOrNull() ?: continue
+            val status = try {
+                candidate.checkStatus()
+            } catch (e: Exception) {
+                val msg = e.message ?: e.javaClass.simpleName
+                lastErrorDetail = msg
+                trace += "${profile.label}:ERR($msg)"
+                runCatching { candidate.close() }
+                continue
+            }
 
-                else -> GeminiNanoUiState(
+            trace += "${profile.label}:${statusName(status)}"
+
+            if (status == FeatureStatus.AVAILABLE) {
+                if (bestModel != null && bestModel !== candidate) runCatching { bestModel.close() }
+                bestModel = candidate
+                bestProfile = profile
+                bestStatus = status
+                break
+            } else if ((status == FeatureStatus.DOWNLOADABLE || status == FeatureStatus.DOWNLOADING) &&
+                bestStatus == FeatureStatus.UNAVAILABLE
+            ) {
+                bestModel = candidate
+                bestProfile = profile
+                bestStatus = status
+            } else {
+                runCatching { candidate.close() }
+            }
+        }
+
+        if (bestModel != null && bestProfile != null) {
+            setActiveModel(bestModel, bestProfile.label)
+        }
+
+        val activeModel = bestModel ?: getOrCreateModel()
+        val baseName = runCatching { activeModel.getBaseModelName() }.getOrElse { err ->
+            if (lastErrorDetail == null) lastErrorDetail = err.message
+            ""
+        }
+        val diagLine = buildString {
+            append(trace.joinToString(" · "))
+            if (!lastErrorDetail.isNullOrBlank()) {
+                append(" | detail: ${lastErrorDetail.take(140)}")
+            }
+        }
+
+        val mapped = when (bestStatus) {
+            FeatureStatus.AVAILABLE -> GeminiNanoUiState(
+                availability = GeminiNanoAvailability.AVAILABLE,
+                baseModelName = baseName,
+                selectedProfileLabel = activeProfileLabel,
+                diagnosticSummary = diagLine,
+                statusMessage = if (baseName.isNotBlank()) {
+                    "Gemini Nano ready on-device ($baseName · $activeProfileLabel)."
+                } else {
+                    "Gemini Nano ready on-device via AICore ($activeProfileLabel)."
+                },
+                isBusy = false
+            )
+
+            FeatureStatus.DOWNLOADABLE -> GeminiNanoUiState(
+                availability = GeminiNanoAvailability.DOWNLOADABLE,
+                baseModelName = baseName,
+                selectedProfileLabel = activeProfileLabel,
+                diagnosticSummary = diagLine,
+                statusMessage = "Gemini Nano is supported ($activeProfileLabel) and ready to download via Android AICore.",
+                isBusy = false
+            )
+
+            FeatureStatus.DOWNLOADING -> GeminiNanoUiState(
+                availability = GeminiNanoAvailability.DOWNLOADING,
+                baseModelName = baseName,
+                selectedProfileLabel = activeProfileLabel,
+                diagnosticSummary = diagLine,
+                statusMessage = "Android AICore is currently downloading Gemini Nano...",
+                isBusy = false
+            )
+
+            else -> {
+                val hint = when {
+                    lastErrorDetail?.contains("606", ignoreCase = true) == true ||
+                        lastErrorDetail?.contains("FEATURE_NOT_FOUND", ignoreCase = true) == true ->
+                        "AICore returned 606 FEATURE_NOT_FOUND. On Pixel 9+, check: (1) Update Android AICore in Play Store, (2) Developer Options → AICore Settings → Enable AICore Persistent / Developer Preview, and note that unlocked bootloaders are blocked by AICore."
+
+                    aicoreInfo == "AICore not found" ->
+                        "Android AICore app is not installed or disabled. Tap 'Update Android AICore' below to install/enable it."
+
+                    else ->
+                        "AICore reported UNAVAILABLE across Stable & Preview channels. Try updating Android AICore in Play Store, enabling AICore Settings in Developer Options, or check if your bootloader is unlocked (AICore blocks unlocked bootloaders)."
+                }
+                GeminiNanoUiState(
                     availability = GeminiNanoAvailability.UNAVAILABLE,
                     baseModelName = baseName,
-                    statusMessage = "Gemini Nano (AICore) is unavailable on this device. Requires a supported phone (e.g. Pixel 9+ / Galaxy S25+) with updated Android AICore and a locked bootloader. Use 'Offline Model' below for any phone.",
+                    selectedProfileLabel = activeProfileLabel,
+                    diagnosticSummary = diagLine,
+                    statusMessage = hint,
                     isBusy = false
                 )
             }
-            _uiState.value = mapped
-            AppLogger.info("GeminiNano", "Status=${mapped.availability}, baseModel=$baseName")
-            mapped
-        } catch (e: Exception) {
-            val msg = "Failed to check Gemini Nano status: ${e.message ?: e.javaClass.simpleName}"
-            AppLogger.warn("GeminiNano", msg)
-            val errState = GeminiNanoUiState(
-                availability = GeminiNanoAvailability.UNAVAILABLE,
-                statusMessage = msg,
-                isBusy = false
-            )
-            _uiState.value = errState
-            errState
         }
+
+        _uiState.value = mapped
+        AppLogger.info("GeminiNano", "Status=${mapped.availability}, diag=$diagLine")
+        mapped
     }
 
     suspend fun downloadAndWarmup(): GeminiNanoUiState = withContext(Dispatchers.IO) {
@@ -200,11 +313,13 @@ class GeminiNanoClient {
         history: List<AiTurn>
     ): AiReply = withContext(Dispatchers.IO) {
         try {
+            if (_uiState.value.availability != GeminiNanoAvailability.AVAILABLE) {
+                refreshStatus()
+            }
             val model = getOrCreateModel()
             when (val status = model.checkStatus()) {
                 FeatureStatus.AVAILABLE -> Unit
                 FeatureStatus.DOWNLOADABLE -> {
-                    refreshStatus()
                     return@withContext AiReply.Error(
                         "Gemini Nano needs to be downloaded first. Tap 'Download via AICore' in Settings → AI Provider."
                     )
@@ -215,12 +330,15 @@ class GeminiNanoClient {
                     )
                 }
                 else -> {
-                    refreshStatus()
                     return@withContext AiReply.Error(
-                        "Gemini Nano (AICore) is unavailable on this device (status=$status). Switch to 'Offline Model' to download a local model that works on any phone."
+                        "Gemini Nano (AICore) is unavailable on this device (status=${statusName(status)}). Check AICore in Settings → AI Provider or switch to Offline Model."
                     )
                 }
             }
+
+            val latestUserText = OnDeviceToolProtocol.extractLatestUserText(history)
+            val afterToolResult = history.lastOrNull() is AiTurn.ToolResult
+            val effectiveIntent = if (afterToolResult) "" else latestUserText
 
             val prompt = OnDeviceToolProtocol.buildSinglePromptTranscript(
                 systemInstruction = systemInstruction,
@@ -231,7 +349,7 @@ class GeminiNanoClient {
             if (text.isBlank()) {
                 return@withContext AiReply.Error("Gemini Nano returned an empty response.")
             }
-            OnDeviceToolProtocol.parseModelOutput(text)
+            OnDeviceToolProtocol.parseModelOutput(text, effectiveIntent)
         } catch (e: Exception) {
             val raw = e.message ?: e.javaClass.simpleName
             val friendly = when {
@@ -251,5 +369,13 @@ class GeminiNanoClient {
     fun close() {
         runCatching { generativeModel?.close() }
         generativeModel = null
+    }
+
+    private fun statusName(status: Int): String = when (status) {
+        FeatureStatus.AVAILABLE -> "AVAILABLE"
+        FeatureStatus.DOWNLOADABLE -> "DOWNLOADABLE"
+        FeatureStatus.DOWNLOADING -> "DOWNLOADING"
+        FeatureStatus.UNAVAILABLE -> "UNAVAILABLE"
+        else -> "CODE_$status"
     }
 }

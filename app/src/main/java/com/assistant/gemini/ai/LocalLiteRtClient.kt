@@ -86,7 +86,14 @@ class LocalLiteRtClient(
             return@withContext AiReply.Error(msg)
         }
 
-        val compactSystem = OnDeviceToolProtocol.buildCompactSystemPrompt(systemInstruction)
+        val latestUserText = OnDeviceToolProtocol.extractLatestUserText(history)
+        val afterToolResult = history.lastOrNull() is AiTurn.ToolResult
+        val effectiveUserIntent = if (afterToolResult) "" else latestUserText
+
+        val compactSystem = OnDeviceToolProtocol.buildCompactSystemPrompt(
+            baseSystemInstruction = systemInstruction,
+            latestUserText = effectiveUserIntent
+        )
         val userPrompt = OnDeviceToolProtocol.buildConversationUserMessage(history)
         if (userPrompt.isBlank()) {
             return@withContext AiReply.Error("No input message to send to offline model.")
@@ -106,7 +113,7 @@ class LocalLiteRtClient(
                 val message = conversation.sendMessage(userPrompt)
                 message.toString()
             }
-            OnDeviceToolProtocol.parseModelOutput(replyText)
+            OnDeviceToolProtocol.parseModelOutput(replyText, effectiveUserIntent)
         } catch (e: Exception) {
             val raw = e.message ?: e.javaClass.simpleName
             // If GPU failed at first inference (e.g. missing OpenCL on some phones), auto-fallback to CPU once!
@@ -116,7 +123,7 @@ class LocalLiteRtClient(
             ) {
                 AppLogger.warn("LiteRT-LM", "GPU inference failed ($raw); falling back to CPU backend.")
                 closeEngineLocked()
-                return@withContext runWithCpuFallbackLocked(modelFile, compactSystem, userPrompt)
+                return@withContext runWithCpuFallbackLocked(modelFile, compactSystem, userPrompt, effectiveUserIntent)
             }
             val msg = "Offline model inference error: $raw"
             AppLogger.error("LiteRT-LM", msg, e)
@@ -127,7 +134,8 @@ class LocalLiteRtClient(
     private fun runWithCpuFallbackLocked(
         modelFile: File,
         compactSystem: String,
-        userPrompt: String
+        userPrompt: String,
+        effectiveUserIntent: String
     ): AiReply {
         return try {
             val cpuEngine = initializeEngineWithBackendLocked(modelFile, Backend.CPU(), "cpu", "CPU")
@@ -139,7 +147,7 @@ class LocalLiteRtClient(
             val replyText = cpuEngine.createConversation(config).use { conversation ->
                 conversation.sendMessage(userPrompt).toString()
             }
-            OnDeviceToolProtocol.parseModelOutput(replyText)
+            OnDeviceToolProtocol.parseModelOutput(replyText, effectiveUserIntent)
         } catch (e: Exception) {
             val msg = "Offline CPU fallback error: ${e.message ?: e.javaClass.simpleName}"
             AppLogger.error("LiteRT-LM", msg, e)

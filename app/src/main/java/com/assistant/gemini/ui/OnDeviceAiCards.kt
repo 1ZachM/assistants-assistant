@@ -91,9 +91,17 @@ fun GeminiNanoSettingsSection(app: AssistantApp) {
 
         if (nanoState.baseModelName.isNotBlank()) {
             Text(
-                text = "Detected system model: ${nanoState.baseModelName}",
+                text = "Detected system model: ${nanoState.baseModelName} (${nanoState.selectedProfileLabel})",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        if (nanoState.diagnosticSummary.isNotBlank()) {
+            Text(
+                text = "Diagnostics: ${nanoState.diagnosticSummary}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
@@ -109,6 +117,8 @@ fun GeminiNanoSettingsSection(app: AssistantApp) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
         }
+
+        val context = androidx.compose.ui.platform.LocalContext.current
 
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -140,10 +150,32 @@ fun GeminiNanoSettingsSection(app: AssistantApp) {
                     Text("Warm Up Model")
                 }
             }
+
+            if (!nanoState.isReady) {
+                OutlinedButton(
+                    onClick = {
+                        openUrl(context, "https://play.google.com/store/apps/details?id=com.google.android.aicore")
+                    }
+                ) {
+                    Text("Update AICore")
+                }
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            val intent = android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+                                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }
+                    }
+                ) {
+                    Text("Developer Options")
+                }
+            }
         }
 
         Text(
-            text = "Runs 100% locally on Pixel 9 / 9 Pro / 9 Pro XL / 10+ and supported flagships using Android's shared AICore model (0 extra storage, no API key). Note: AICore runs while the app is in the foreground and requires a locked bootloader. For any phone or background offline use, choose 'Offline Model'.",
+            text = "Tip for Pixel 9 Pro XL: Update Android AICore in Play Store, then in Settings → System → Developer options → AICore Settings enable AICore Persistent / Developer Preview and tap Check Status. (Note: AICore requires a locked bootloader; if your bootloader is unlocked, Gemma 4 E2B in 'Offline Model' runs the same Gemma 4 architecture with no bootloader restrictions!)",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

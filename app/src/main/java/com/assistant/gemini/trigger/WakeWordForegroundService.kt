@@ -72,21 +72,32 @@ class WakeWordForegroundService : Service() {
         val app = application as AssistantApp
         val notification = buildNotification(app.preferences.wakePhrasesList())
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: Exception) {
+            AppLogger.warn(
+                "WakeWord",
+                "Skipped wake-word microphone service start (app not in foreground eligible state): ${e.message ?: e.javaClass.simpleName}"
             )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+            _isRunning.value = false
+            _lastStatus.value = "Paused (open app to resume wake word)"
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         _isRunning.value = true
         _lastStatus.value = "Listening for wake phrase..."
         AppLogger.info("WakeWord", "Wake-word listener started (phrases: ${app.preferences.wakePhrasesRaw}).")
         scheduleRestart(delayMs = 300L)
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -119,9 +130,25 @@ class WakeWordForegroundService : Service() {
         return true
     }
 
+    private var forceCloudPassiveRecognizer = false
+
+    private fun createBestPassiveRecognizer(): SpeechRecognizer {
+        if (!forceCloudPassiveRecognizer &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(applicationContext)
+        ) {
+            return runCatching {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(applicationContext)
+            }.getOrElse {
+                SpeechRecognizer.createSpeechRecognizer(applicationContext)
+            }
+        }
+        return SpeechRecognizer.createSpeechRecognizer(applicationContext)
+    }
+
     private fun ensurePassiveRecognizer(app: AssistantApp) {
         if (recognizer != null) return
-        recognizer = SpeechRecognizer.createSpeechRecognizer(applicationContext).apply {
+        recognizer = createBestPassiveRecognizer().apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     consecutiveErrorCount = 0
@@ -181,6 +208,19 @@ class WakeWordForegroundService : Service() {
                         SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
                             consecutiveErrorCount++
                             scheduleRestart(delayMs = 3000L)
+                        }
+
+                        12, 13 -> {
+                            // On-device speech pack unavailable for this locale; fall back cleanly to standard recognizer
+                            if (!forceCloudPassiveRecognizer) {
+                                forceCloudPassiveRecognizer = true
+                                AppLogger.warn("WakeWord", "On-device speech pack unavailable (code $error); switching passive listener to standard recognizer.")
+                                releaseRecognizerNow()
+                                scheduleRestart(delayMs = 500L)
+                            } else {
+                                consecutiveErrorCount++
+                                scheduleRestart(delayMs = 3000L)
+                            }
                         }
 
                         else -> {
