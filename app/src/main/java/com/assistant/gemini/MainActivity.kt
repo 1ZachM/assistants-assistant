@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -31,6 +32,7 @@ class MainActivity : ComponentActivity() {
     private val hasLocationPermission = MutableStateFlow(false)
     private var listenAfterMicGrant = false
     private var enableWakeWordAfterMicGrant = false
+    private var isActivityResumed = false
     private val localKeyTriggerDetector = HardwareTriggerDetector()
 
     private val recordAudioPermissionLauncher = registerForActivityResult(
@@ -83,6 +85,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         app = application as AssistantApp
         refreshPermissionStates()
@@ -131,12 +134,24 @@ class MainActivity : ComponentActivity() {
         }
 
         handleIncomingIntent(intent)
+
+        if (app.preferences.aiProvider == com.assistant.gemini.ai.AiProvider.GEMINI_NANO) {
+            lifecycleScope.launch {
+                app.geminiNanoClient.refreshStatus()
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         refreshPermissionStates()
         app.porterController.refreshAvailability()
+    }
+
+    override fun onPause() {
+        isActivityResumed = false
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -193,14 +208,22 @@ class MainActivity : ComponentActivity() {
     private fun handleTurnOutcome(outcome: TurnOutcome) {
         when (outcome.followUpMode) {
             TurnFollowUpMode.AWAIT_CONFIRMATION -> {
-                ensureAudioPermissionAndListen(isFollowUp = false, followUpTimeoutSec = 0)
+                if (isActivityResumed) {
+                    ensureAudioPermissionAndListen(isFollowUp = false, followUpTimeoutSec = 0)
+                } else {
+                    WakeWordForegroundService.resumeAfterActiveSession()
+                }
             }
 
             TurnFollowUpMode.CONVERSATION_FOLLOW_UP -> {
-                ensureAudioPermissionAndListen(
-                    isFollowUp = true,
-                    followUpTimeoutSec = outcome.timeoutSec
-                )
+                if (isActivityResumed) {
+                    ensureAudioPermissionAndListen(
+                        isFollowUp = true,
+                        followUpTimeoutSec = outcome.timeoutSec
+                    )
+                } else {
+                    WakeWordForegroundService.resumeAfterActiveSession()
+                }
             }
 
             TurnFollowUpMode.NONE -> {

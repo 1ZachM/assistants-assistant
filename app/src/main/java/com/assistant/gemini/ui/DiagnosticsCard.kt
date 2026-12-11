@@ -83,6 +83,8 @@ fun DiagnosticsAndBugReportCard(
         val model = when (prefs.aiProvider) {
             AiProvider.GEMINI -> prefs.geminiModel
             AiProvider.OPENROUTER -> prefs.openRouterModel
+            AiProvider.GEMINI_NANO -> app.geminiNanoClient.uiState.value.baseModelName.ifBlank { "gemini-nano-aicore" }
+            AiProvider.LOCAL_OFFLINE -> app.offlineModelManager.getSelectedModelDisplayName()
         }
         val convSummary = if (prefs.conversationModeEnabled && prefs.conversationFollowUpTimeoutSec > 0) {
             "On (${prefs.conversationFollowUpTimeoutSec}s)"

@@ -4,6 +4,7 @@ import com.assistant.gemini.ai.AiReply
 import com.assistant.gemini.ai.AiToolCall
 import com.assistant.gemini.ai.AiTurn
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -51,27 +52,54 @@ class GeminiClient(
         val requestPayload = buildRequestJson(systemInstruction, history, tools)
         val url = "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent"
 
-        val request = Request.Builder()
-            .url(url)
-            .addHeader("x-goog-api-key", apiKey.trim())
-            .addHeader("Content-Type", "application/json")
-            .post(requestPayload.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
+        val maxAttempts = 2
+        var lastError: AiReply.Error? = null
 
-        try {
-            httpClient.newCall(request).execute().use { response ->
-                val bodyString = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val apiError = extractErrorMessage(bodyString)
-                    return@withContext AiReply.Error(
-                        "Gemini API error (${response.code}): ${apiError ?: bodyString.take(200)}"
-                    )
+        for (attempt in 1..maxAttempts) {
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("x-goog-api-key", apiKey.trim())
+                .addHeader("Content-Type", "application/json")
+                .post(requestPayload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            try {
+                httpClient.newCall(request).execute().use { response ->
+                    val bodyString = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val apiError = extractErrorMessage(bodyString)
+                        val err = AiReply.Error(
+                            "Gemini API error (${response.code}): ${apiError ?: bodyString.take(200)}"
+                        )
+                        val transientHttp = response.code == 503 || response.code == 429 || response.code == 500
+                        if (transientHttp && attempt < maxAttempts) {
+                            lastError = err
+                            delay(900L)
+                            return@use
+                        }
+                        return@withContext err
+                    }
+                    val parsed = parseGenerateContentResponse(bodyString)
+                    val isTransientEmpty = parsed is AiReply.Error &&
+                        parsed.message.contains("empty response", ignoreCase = true)
+                    if (isTransientEmpty && attempt < maxAttempts) {
+                        lastError = parsed as AiReply.Error
+                        delay(500L)
+                        return@use
+                    }
+                    return@withContext parsed
                 }
-                parseGenerateContentResponse(bodyString)
+            } catch (e: Exception) {
+                val err = AiReply.Error("Network error contacting Gemini: ${e.message ?: e.javaClass.simpleName}")
+                if (attempt < maxAttempts) {
+                    lastError = err
+                    delay(700L)
+                } else {
+                    return@withContext err
+                }
             }
-        } catch (e: Exception) {
-            AiReply.Error("Network error contacting Gemini: ${e.message ?: e.javaClass.simpleName}")
         }
+        lastError ?: AiReply.Error("Gemini request failed.")
     }
 
     fun buildRequestJson(

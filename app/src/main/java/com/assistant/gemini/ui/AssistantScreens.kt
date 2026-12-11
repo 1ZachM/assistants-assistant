@@ -10,9 +10,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +53,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,8 +77,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.assistant.gemini.AssistantApp
 import com.assistant.gemini.BuildConfig
@@ -172,25 +174,36 @@ fun AssistantRootScreen(
             )
         },
         bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(painterResource(R.drawable.ic_mic), contentDescription = "Assistant") },
-                    label = { Text("Assistant") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(painterResource(R.drawable.ic_apps), contentDescription = "Apps") },
-                    label = { Text("Apps") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
-                    label = { Text("Settings") }
-                )
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .padding(bottom = 18.dp)
+                ) {
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = { Icon(painterResource(R.drawable.ic_mic), contentDescription = "Assistant") },
+                        label = { Text("Assistant") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        icon = { Icon(painterResource(R.drawable.ic_apps), contentDescription = "Apps") },
+                        label = { Text("Apps") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+                        label = { Text("Settings") }
+                    )
+                }
             }
         }
     ) { innerPadding ->
@@ -290,6 +303,21 @@ private fun AssistantHomeTab(
     var convEnabled by remember { mutableStateOf(app.preferences.conversationModeEnabled) }
     var convTimeoutSec by remember { mutableIntStateOf(app.preferences.conversationFollowUpTimeoutSec) }
     var showTimingPicker by remember { mutableStateOf(false) }
+    val nanoState by app.geminiNanoClient.uiState.collectAsState()
+    val installedOfflineModels by app.offlineModelManager.installedModels.collectAsState()
+
+    val aiReady = when (app.preferences.aiProvider) {
+        AiProvider.GEMINI -> app.preferences.geminiApiKey.isNotBlank()
+        AiProvider.OPENROUTER -> app.preferences.openRouterApiKey.isNotBlank()
+        AiProvider.GEMINI_NANO -> nanoState.isReady
+        AiProvider.LOCAL_OFFLINE -> installedOfflineModels.isNotEmpty()
+    }
+    val aiBannerText = when (app.preferences.aiProvider) {
+        AiProvider.GEMINI -> "Gemini API key needed"
+        AiProvider.OPENROUTER -> "OpenRouter API key needed"
+        AiProvider.GEMINI_NANO -> "Gemini Nano not ready yet — check AICore in Settings"
+        AiProvider.LOCAL_OFFLINE -> "Download an offline model in Settings → AI Provider"
+    }
 
     LaunchedEffect(entries.size) {
         if (entries.isNotEmpty()) {
@@ -306,10 +334,12 @@ private fun AssistantHomeTab(
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            StatusPill(
-                label = app.preferences.activeAiLabel(),
-                ok = app.preferences.hasActiveAiKey()
-            )
+            Box(modifier = Modifier.clickable(onClick = onOpenSettings)) {
+                StatusPill(
+                    label = app.preferences.activeAiLabel(),
+                    ok = aiReady
+                )
+            }
             if (errorCount > 0) {
                 Box(modifier = Modifier.clickable(onClick = onOpenSettings)) {
                     StatusPill(
@@ -344,8 +374,8 @@ private fun AssistantHomeTab(
             )
         }
 
-        // Helpful reminder banner if AI API key hasn't been configured yet
-        if (!app.preferences.hasActiveAiKey()) {
+        // Helpful reminder banner if active AI backend isn't ready yet
+        if (!aiReady) {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -360,12 +390,31 @@ private fun AssistantHomeTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${app.preferences.activeAiLabel()} API key needed",
+                        text = aiBannerText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = onOpenSetupWizard) {
-                        Text("Open Setup")
+                    TextButton(
+                        onClick = {
+                            if (app.preferences.aiProvider == AiProvider.GEMINI_NANO ||
+                                app.preferences.aiProvider == AiProvider.LOCAL_OFFLINE
+                            ) {
+                                onOpenSettings()
+                            } else {
+                                onOpenSetupWizard()
+                            }
+                        }
+                    ) {
+                        Text(
+                            if (app.preferences.aiProvider == AiProvider.GEMINI_NANO ||
+                                app.preferences.aiProvider == AiProvider.LOCAL_OFFLINE
+                            ) {
+                                "Configure"
+                            } else {
+                                "Open Setup"
+                            }
+                        )
                     }
                 }
             }
@@ -514,7 +563,8 @@ private fun AssistantHomeTab(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .imePadding()
+                .padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             Row(
                 modifier = Modifier
@@ -921,12 +971,15 @@ private fun SettingsTab(
             }
         }
 
-        // 3. AI Provider Card (Gemini 3.5+/4 OR OpenRouter)
+        // 3. AI Provider Card (Cloud Gemini, OpenRouter, On-Device Gemini Nano, or Downloadable Offline Model)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("AI Provider & Model", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     AiProvider.entries.forEach { provider ->
                         FilterChip(
                             selected = selectedProvider == provider,
@@ -945,84 +998,96 @@ private fun SettingsTab(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                if (selectedProvider == AiProvider.GEMINI) {
-                    SecretTextField(
-                        value = geminiApiKey,
-                        onValueChange = {
-                            geminiApiKey = it
-                            app.preferences.geminiApiKey = it
-                        },
-                        label = "Google AI Studio API Key",
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedButton(onClick = { openUrl(context, "https://aistudio.google.com/apikey") }) {
-                        Text("Get Gemini API Key")
-                    }
-                    Text("Gemini Model Presets", style = MaterialTheme.typography.labelLarge)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AppPreferences.GEMINI_MODELS.forEach { model ->
-                            FilterChip(
-                                selected = selectedGeminiModel == model,
-                                onClick = {
-                                    selectedGeminiModel = model
-                                    app.preferences.geminiModel = model
-                                },
-                                label = { Text(model) }
-                            )
+                when (selectedProvider) {
+                    AiProvider.GEMINI -> {
+                        SecretTextField(
+                            value = geminiApiKey,
+                            onValueChange = {
+                                geminiApiKey = it
+                                app.preferences.geminiApiKey = it
+                            },
+                            label = "Google AI Studio API Key",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedButton(onClick = { openUrl(context, "https://aistudio.google.com/apikey") }) {
+                            Text("Get Gemini API Key")
                         }
-                    }
-                    OutlinedTextField(
-                        value = selectedGeminiModel,
-                        onValueChange = {
-                            selectedGeminiModel = it
-                            app.preferences.geminiModel = it
-                        },
-                        label = { Text("Custom Gemini Model ID") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    SecretTextField(
-                        value = openRouterApiKey,
-                        onValueChange = {
-                            openRouterApiKey = it
-                            app.preferences.openRouterApiKey = it
-                        },
-                        label = "OpenRouter API Key (sk-or-...)",
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedButton(onClick = { openUrl(context, "https://openrouter.ai/keys") }) {
-                        Text("Get OpenRouter API Key")
-                    }
-                    Text("OpenRouter Model Presets", style = MaterialTheme.typography.labelLarge)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AppPreferences.OPENROUTER_PRESET_MODELS.forEach { model ->
-                            FilterChip(
-                                selected = openRouterModel == model,
-                                onClick = {
-                                    openRouterModel = model
-                                    app.preferences.openRouterModel = model
-                                },
-                                label = { Text(model) }
-                            )
+                        Text("Gemini Model Presets", style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppPreferences.GEMINI_MODELS.forEach { model ->
+                                FilterChip(
+                                    selected = selectedGeminiModel == model,
+                                    onClick = {
+                                        selectedGeminiModel = model
+                                        app.preferences.geminiModel = model
+                                    },
+                                    label = { Text(model) }
+                                )
+                            }
                         }
+                        OutlinedTextField(
+                            value = selectedGeminiModel,
+                            onValueChange = {
+                                selectedGeminiModel = it
+                                app.preferences.geminiModel = it
+                            },
+                            label = { Text("Custom Gemini Model ID") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
-                    OutlinedTextField(
-                        value = openRouterModel,
-                        onValueChange = {
-                            openRouterModel = it
-                            app.preferences.openRouterModel = it
-                        },
-                        label = { Text("Custom OpenRouter Model Slug") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+
+                    AiProvider.OPENROUTER -> {
+                        SecretTextField(
+                            value = openRouterApiKey,
+                            onValueChange = {
+                                openRouterApiKey = it
+                                app.preferences.openRouterApiKey = it
+                            },
+                            label = "OpenRouter API Key (sk-or-...)",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedButton(onClick = { openUrl(context, "https://openrouter.ai/keys") }) {
+                            Text("Get OpenRouter API Key")
+                        }
+                        Text("OpenRouter Model Presets", style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppPreferences.OPENROUTER_PRESET_MODELS.forEach { model ->
+                                FilterChip(
+                                    selected = openRouterModel == model,
+                                    onClick = {
+                                        openRouterModel = model
+                                        app.preferences.openRouterModel = model
+                                    },
+                                    label = { Text(model) }
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = openRouterModel,
+                            onValueChange = {
+                                openRouterModel = it
+                                app.preferences.openRouterModel = it
+                            },
+                            label = { Text("Custom OpenRouter Model Slug") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    AiProvider.GEMINI_NANO -> {
+                        GeminiNanoSettingsSection(app = app)
+                    }
+
+                    AiProvider.LOCAL_OFFLINE -> {
+                        OfflineModelSettingsSection(app = app)
+                    }
                 }
             }
         }
@@ -1934,5 +1999,6 @@ private fun SettingsTab(
                 color = MaterialTheme.colorScheme.primary
             )
         }
+        Spacer(Modifier.height(24.dp))
     }
 }

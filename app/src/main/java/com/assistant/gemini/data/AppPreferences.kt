@@ -264,19 +264,32 @@ class AppPreferences(context: Context) {
     fun getEnabledAppConfigs(): List<AppInteractionConfig> =
         getAppConfigs().values.filter { it.enabled }.sortedBy { it.displayName.lowercase() }
 
+    var offlineSelectedModelId: String
+        get() = prefs.getString(KEY_OFFLINE_MODEL_ID, DEFAULT_OFFLINE_MODEL_ID) ?: DEFAULT_OFFLINE_MODEL_ID
+        set(value) = prefs.edit().putString(KEY_OFFLINE_MODEL_ID, value.trim()).apply()
+
+    var offlineBackendPreference: String
+        get() = prefs.getString(KEY_OFFLINE_BACKEND, "auto") ?: "auto"
+        set(value) = prefs.edit().putString(KEY_OFFLINE_BACKEND, value.trim().ifEmpty { "auto" }).apply()
+
     fun hasActiveAiKey(): Boolean = when (aiProvider) {
         AiProvider.GEMINI -> geminiApiKey.isNotBlank()
         AiProvider.OPENROUTER -> openRouterApiKey.isNotBlank()
+        AiProvider.GEMINI_NANO -> true
+        AiProvider.LOCAL_OFFLINE -> true
     }
 
     fun activeAiLabel(): String = when (aiProvider) {
         AiProvider.GEMINI -> "Gemini"
         AiProvider.OPENROUTER -> "OpenRouter"
+        AiProvider.GEMINI_NANO -> "Gemini Nano"
+        AiProvider.LOCAL_OFFLINE -> "Offline LLM"
     }
 
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const val DEFAULT_OPENROUTER_MODEL = "google/gemini-3.5-flash-lite"
+        const val DEFAULT_OFFLINE_MODEL_ID = "qwen3_0_6b_int4"
         const val DEFAULT_GITHUB_REPO = "1ZachM/assistants-assistant"
         const val DEFAULT_WAKE_PHRASES = "okay friday, hey friday"
         const val DEFAULT_TTS_SPEECH_RATE = 1.0f
@@ -320,6 +333,8 @@ class AppPreferences(context: Context) {
         private const val KEY_GEMINI_MODEL = "gemini_model"
         private const val KEY_OPENROUTER_API_KEY = "openrouter_api_key"
         private const val KEY_OPENROUTER_MODEL = "openrouter_model"
+        private const val KEY_OFFLINE_MODEL_ID = "offline_model_id"
+        private const val KEY_OFFLINE_BACKEND = "offline_backend"
         private const val KEY_TELEGRAM_API_ID = "telegram_api_id"
         private const val KEY_TELEGRAM_API_HASH = "telegram_api_hash"
         private const val KEY_TELEGRAM_MODE = "telegram_mode"

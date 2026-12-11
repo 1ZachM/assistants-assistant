@@ -6,6 +6,9 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import com.assistant.gemini.accessibility.TelegramAccessibilityAutomator
 import com.assistant.gemini.ai.AiRouterClient
+import com.assistant.gemini.ai.GeminiNanoClient
+import com.assistant.gemini.ai.LocalLiteRtClient
+import com.assistant.gemini.ai.OfflineModelManager
 import com.assistant.gemini.ai.OpenRouterClient
 import com.assistant.gemini.apps.InstalledAppsRepository
 import com.assistant.gemini.assistant.AssistantOrchestrator
@@ -47,6 +50,12 @@ class AssistantApp : Application() {
         private set
     lateinit var openRouterClient: OpenRouterClient
         private set
+    lateinit var geminiNanoClient: GeminiNanoClient
+        private set
+    lateinit var offlineModelManager: OfflineModelManager
+        private set
+    lateinit var localLiteRtClient: LocalLiteRtClient
+        private set
     lateinit var aiRouterClient: AiRouterClient
         private set
     lateinit var toolExecutor: ToolExecutor
@@ -75,7 +84,16 @@ class AssistantApp : Application() {
         installedAppsRepository = InstalledAppsRepository(this, preferences)
         geminiClient = GeminiClient()
         openRouterClient = OpenRouterClient()
-        aiRouterClient = AiRouterClient(preferences, geminiClient, openRouterClient)
+        geminiNanoClient = GeminiNanoClient()
+        offlineModelManager = OfflineModelManager(this, preferences)
+        localLiteRtClient = LocalLiteRtClient(preferences, offlineModelManager)
+        aiRouterClient = AiRouterClient(
+            preferences = preferences,
+            geminiClient = geminiClient,
+            openRouterClient = openRouterClient,
+            geminiNanoClient = geminiNanoClient,
+            localLiteRtClient = localLiteRtClient
+        )
         toolExecutor = ToolExecutor(
             context = this,
             preferences = preferences,
@@ -129,5 +147,7 @@ class AssistantApp : Application() {
         speechManager.destroy()
         ttsManager.shutdown()
         tdLibManager.stop()
+        geminiNanoClient.close()
+        localLiteRtClient.shutdown()
     }
 }

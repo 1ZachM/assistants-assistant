@@ -4,12 +4,20 @@ import kotlinx.serialization.json.JsonObject
 
 enum class AiProvider(val label: String, val subtitle: String) {
     GEMINI(
-        label = "Gemini (Google AI Studio)",
-        subtitle = "Direct Gemini API key from aistudio.google.com"
+        label = "Gemini (Cloud)",
+        subtitle = "Direct Google AI Studio API key (aistudio.google.com)"
     ),
     OPENROUTER(
         label = "OpenRouter",
         subtitle = "Unified API key for Gemini, Claude, GPT, Llama, and 200+ models"
+    ),
+    GEMINI_NANO(
+        label = "Gemini Nano (Device)",
+        subtitle = "Built-in Pixel 9+ / AICore on-device model — 100% offline, no API key"
+    ),
+    LOCAL_OFFLINE(
+        label = "Offline Model",
+        subtitle = "Downloadable open-weight models (Qwen3, Gemma 4) for any Android phone"
     )
 }
 

@@ -71,6 +71,14 @@
             android:name="moe.shizuku.client.V3_SUPPORT"
             android:value="true" />
 
+        <!-- Optional OpenCL GPU acceleration for LiteRT-LM local offline models -->
+        <uses-native-library
+            android:name="libvndksupport.so"
+            android:required="false" />
+        <uses-native-library
+            android:name="libOpenCL.so"
+            android:required="false" />
+
         <provider
             android:name="eu.darken.porter.sdk.PorterShizukuApiProvider"
             android:authorities="${applicationId}.shizuku"

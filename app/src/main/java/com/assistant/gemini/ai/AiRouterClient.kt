@@ -4,13 +4,16 @@ import com.assistant.gemini.data.AppPreferences
 import com.assistant.gemini.gemini.GeminiClient
 
 /**
- * Routes AI inference requests to either Google AI Studio (Gemini) or OpenRouter
+ * Routes AI inference requests to Google AI Studio (Cloud Gemini), OpenRouter,
+ * On-Device Gemini Nano (AICore), or Downloadable Offline Models (LiteRT-LM)
  * based on the user's selected [AiProvider].
  */
 class AiRouterClient(
     private val preferences: AppPreferences,
     private val geminiClient: GeminiClient = GeminiClient(),
-    private val openRouterClient: OpenRouterClient = OpenRouterClient()
+    private val openRouterClient: OpenRouterClient = OpenRouterClient(),
+    private val geminiNanoClient: GeminiNanoClient? = null,
+    private val localLiteRtClient: LocalLiteRtClient? = null
 ) {
     suspend fun generate(
         systemInstruction: String,
@@ -29,5 +32,15 @@ class AiRouterClient(
             systemInstruction = systemInstruction,
             history = history
         )
+
+        AiProvider.GEMINI_NANO -> geminiNanoClient?.generate(
+            systemInstruction = systemInstruction,
+            history = history
+        ) ?: AiReply.Error("On-device Gemini Nano client is not initialized.")
+
+        AiProvider.LOCAL_OFFLINE -> localLiteRtClient?.generate(
+            systemInstruction = systemInstruction,
+            history = history
+        ) ?: AiReply.Error("Offline local model engine is not initialized.")
     }
 }

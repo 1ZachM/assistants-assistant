@@ -13,8 +13,8 @@ android {
         applicationId = "com.assistant.gemini"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4.0"
+        versionCode = 6
+        versionName = "1.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -59,10 +59,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
@@ -72,6 +68,12 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
@@ -93,9 +95,15 @@ dependencies {
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Networking + JSON for Gemini REST API
+    // Networking + JSON for Gemini REST API & model downloads
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+
+    // On-device AI: Gemini Nano (Pixel 9+ / AICore via ML Kit GenAI Prompt API)
+    implementation("com.google.mlkit:genai-prompt:1.0.0")
+
+    // On-device AI: Downloadable offline open-weight LLMs (Gemma 4, Qwen3) via LiteRT-LM
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
 
     // TDLib prebuilt Android AAR + Kotlin Coroutines wrapper (all 4 ABIs)
     implementation("io.github.tdlib-android:core:0.1.1")

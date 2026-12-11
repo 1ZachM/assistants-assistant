@@ -193,6 +193,8 @@ class AssistantOrchestrator(
                 remainingHops = MAX_TOOL_HOPS,
                 executedTools = executedTools
             )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             val msg = "Unexpected assistant error: ${e.message ?: e.javaClass.simpleName}"
             AppLogger.error("Orchestrator", msg, e)
@@ -315,12 +317,17 @@ class AssistantOrchestrator(
                 systemInstruction = buildSystemPrompt(),
                 history = conversationHistory.toList()
             )
-            return handleAiReply(
-                reply = followUp,
-                originalUtterance = originalUtterance,
-                remainingHops = remainingHops - 1,
-                executedTools = executedTools
-            )
+            if (followUp is AiReply.Error && !lastSpokenSummary.isNullOrBlank()) {
+                AppLogger.warn("AI", "Post-tool follow-up failed (${followUp.message}); using tool summary.")
+                speakIfEnabled(lastSpokenSummary)
+            } else {
+                return handleAiReply(
+                    reply = followUp,
+                    originalUtterance = originalUtterance,
+                    remainingHops = remainingHops - 1,
+                    executedTools = executedTools
+                )
+            }
         } else if (!lastSpokenSummary.isNullOrBlank()) {
             speakIfEnabled(lastSpokenSummary)
         }
