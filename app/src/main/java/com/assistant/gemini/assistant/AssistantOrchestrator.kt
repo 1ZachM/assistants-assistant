@@ -46,7 +46,10 @@ class AssistantOrchestrator(
     private val porterController: PorterController,
     private val installedAppsRepository: InstalledAppsRepository,
     private val memoryRepository: com.assistant.gemini.memory.MemoryRepository? = null,
-    private val osmAndFavoritesRepository: com.assistant.gemini.navigation.OsmAndFavoritesRepository? = null
+    private val osmAndFavoritesRepository: com.assistant.gemini.navigation.OsmAndFavoritesRepository? = null,
+    private val knowledgeBaseManager: com.assistant.gemini.memory.KnowledgeBaseManager? = null,
+    private val isOsmAndInstalled: () -> Boolean = { false },
+    private val isTdLibReady: () -> Boolean = { false }
 ) {
     private val conversationHistory = mutableListOf<AiTurn>()
     private val backgroundMemoryScope = kotlinx.coroutines.CoroutineScope(
@@ -167,13 +170,36 @@ class AssistantOrchestrator(
 
     private suspend fun buildSystemPrompt(): String {
         val learnedBlock = memoryRepository?.formatForSystemPrompt(limit = 25).orEmpty()
+        val enabledApps = preferences.getEnabledAppConfigs()
+        val favorites = osmAndFavoritesRepository?.getAll().orEmpty()
+        val knowledgeBlock = knowledgeBaseManager?.formatForSystemPrompt(maxChars = 3400).orEmpty()
+        val knowledgeCount = knowledgeBaseManager?.docs?.value?.count { it.enabled } ?: 0
+        val porterUi = porterController.uiState.value
+        val taskerOk = preferences.taskerEnabled && taskerController.isInstalled() && taskerController.hasRunTasksPermission()
+        val porterOk = preferences.porterEnabled && porterUi.isReady
+
+        val liveCaps = AssistantTools.LiveAppCapabilities(
+            accessibilityConnected = AssistantAccessibilityService.isConnected.value,
+            foregroundPackage = AssistantAccessibilityService.currentPackage.value,
+            tdLibReady = isTdLibReady(),
+            osmandInstalled = isOsmAndInstalled(),
+            osmandFavoriteCount = favorites.size,
+            taskerAvailable = taskerOk,
+            porterAvailable = porterOk,
+            porterIdentity = porterUi.identityLabel,
+            customAppActionCount = enabledApps.sumOf { it.directActions.size },
+            knowledgeDocCount = knowledgeCount
+        )
+
         return AssistantTools.systemPrompt(
             defaultOsmAndProfile = preferences.osmandDefaultProfile,
-            enabledApps = preferences.getEnabledAppConfigs(),
-            taskerAvailable = preferences.taskerEnabled && taskerController.isInstalled(),
-            porterAvailable = preferences.porterEnabled && porterController.uiState.value.isReady,
+            enabledApps = enabledApps,
+            taskerAvailable = taskerOk,
+            porterAvailable = porterOk,
             learnedMemoriesBlock = learnedBlock,
-            osmandFavorites = osmAndFavoritesRepository?.getAll().orEmpty()
+            osmandFavorites = favorites,
+            knowledgeBaseBlock = knowledgeBlock,
+            liveCapabilities = liveCaps
         )
     }
 

@@ -465,6 +465,46 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_HAND_GESTURE_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_HAND_GESTURE_ENABLED, value).apply()
 
+    var headGestureSensitivity: Float
+        get() = prefs.getFloat(KEY_HEAD_GESTURE_SENSITIVITY, DEFAULT_GESTURE_SENSITIVITY).coerceIn(0.25f, 2.0f)
+        set(value) = prefs.edit().putFloat(KEY_HEAD_GESTURE_SENSITIVITY, value.coerceIn(0.25f, 2.0f)).apply()
+
+    var handGestureSensitivity: Float
+        get() = prefs.getFloat(KEY_HAND_GESTURE_SENSITIVITY, DEFAULT_GESTURE_SENSITIVITY).coerceIn(0.25f, 2.0f)
+        set(value) = prefs.edit().putFloat(KEY_HAND_GESTURE_SENSITIVITY, value.coerceIn(0.25f, 2.0f)).apply()
+
+    var customGesturesJson: String
+        get() = prefs.getString(KEY_CUSTOM_GESTURES_JSON, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CUSTOM_GESTURES_JSON, value).apply()
+
+    fun getCustomGestures(): List<com.assistant.gemini.gesture.CustomGestureDefinition> {
+        val raw = customGesturesJson
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<com.assistant.gemini.gesture.CustomGestureDefinition>>(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveCustomGestures(list: List<com.assistant.gemini.gesture.CustomGestureDefinition>) {
+        customGesturesJson = json.encodeToString(list)
+    }
+
+    var knowledgePromptInjectionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_KNOWLEDGE_PROMPT_INJECTION, true)
+        set(value) = prefs.edit().putBoolean(KEY_KNOWLEDGE_PROMPT_INJECTION, value).apply()
+
+    var disabledKnowledgeDocs: Set<String>
+        get() = prefs.getStringSet(KEY_DISABLED_KNOWLEDGE_DOCS, emptySet())?.toSet() ?: emptySet()
+        set(value) = prefs.edit().putStringSet(KEY_DISABLED_KNOWLEDGE_DOCS, value.toSet()).apply()
+
+    var knowledgeFolderTreeUri: String
+        get() = prefs.getString(KEY_KNOWLEDGE_FOLDER_TREE_URI, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_KNOWLEDGE_FOLDER_TREE_URI, value.trim()).apply()
+
+    var knowledgeFolderTreeLabel: String
+        get() = prefs.getString(KEY_KNOWLEDGE_FOLDER_TREE_LABEL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_KNOWLEDGE_FOLDER_TREE_LABEL, value.trim()).apply()
+
     var gesturePowerMode: com.assistant.gemini.gesture.GesturePowerMode
         get() {
             val raw = prefs.getString(
@@ -706,7 +746,15 @@ class AppPreferences(context: Context) {
         private const val KEY_WAKE_PHRASES = "wake_phrases"
         private const val KEY_TRIGGER_HAPTIC = "trigger_haptic"
         private const val KEY_HAND_GESTURE_ENABLED = "hand_gesture_enabled"
+        private const val KEY_HEAD_GESTURE_SENSITIVITY = "head_gesture_sensitivity"
+        private const val KEY_HAND_GESTURE_SENSITIVITY = "hand_gesture_sensitivity"
+        private const val KEY_CUSTOM_GESTURES_JSON = "custom_gestures_json"
+        private const val KEY_KNOWLEDGE_PROMPT_INJECTION = "knowledge_prompt_injection"
+        private const val KEY_DISABLED_KNOWLEDGE_DOCS = "disabled_knowledge_docs"
+        private const val KEY_KNOWLEDGE_FOLDER_TREE_URI = "knowledge_folder_tree_uri"
+        private const val KEY_KNOWLEDGE_FOLDER_TREE_LABEL = "knowledge_folder_tree_label"
         private const val KEY_GESTURE_POWER_MODE = "gesture_power_mode"
+        const val DEFAULT_GESTURE_SENSITIVITY = 1.0f
         private const val KEY_NOSE_TOUCH_ACTION = "nose_touch_action"
         private const val KEY_FINGERS_ANSWER_CHOICES = "fingers_answer_choices"
         private const val KEY_OSMAND_FAVORITES_JSON = "osmand_favorites_json"

@@ -23,10 +23,29 @@ data class NoseFaceAnchor(
  * - 13..16 = Ring (MCP, PIP, DIP, TIP)
  * - 17..20 = Pinky (MCP, PIP, DIP, TIP)
  */
+data class FingerPoseMask(
+    val thumb: Boolean,
+    val index: Boolean,
+    val middle: Boolean,
+    val ring: Boolean,
+    val pinky: Boolean,
+    val nearNose: Boolean
+) {
+    val extendedCount: Int
+        get() = listOf(thumb, index, middle, ring, pinky).count { it }
+}
+
 class FingerCountAndNoseClassifier(
     private val holdFramesRequired: Int = 3,
-    private val cooldownMs: Long = 2000L
+    private val cooldownMs: Long = 2000L,
+    sensitivity: Float = 1.0f
 ) {
+    @Volatile
+    var sensitivity: Float = sensitivity.coerceIn(0.25f, 2.0f)
+        set(value) {
+            field = value.coerceIn(0.25f, 2.0f)
+        }
+
     private var lastCandidate: HandGestureType? = null
     private var consecutiveCount: Int = 0
     private var lastTriggerMs: Long? = null
@@ -38,7 +57,7 @@ class FingerCountAndNoseClassifier(
 
     /**
      * Evaluates a single frame's 21 normalized hand landmarks plus optional normalized nose anchor.
-     * Emits a gesture once held steadily for [holdFramesRequired] consecutive frames.
+     * Emits a gesture once held steadily for the sensitivity-adjusted frame count.
      */
     fun processLandmarks(
         landmarks: List<NormalizedPoint>,
@@ -56,7 +75,7 @@ class FingerCountAndNoseClassifier(
             return null
         }
 
-        val candidate = classifySingleFrame(landmarks, noseAnchor)
+        val candidate = classifySingleFrame(landmarks, noseAnchor, sensitivity)
         if (candidate == null) {
             reset()
             return null
@@ -69,7 +88,8 @@ class FingerCountAndNoseClassifier(
             consecutiveCount = 1
         }
 
-        if (consecutiveCount >= holdFramesRequired) {
+        val effectiveHoldFrames = effectiveHoldFramesFor(holdFramesRequired, sensitivity)
+        if (consecutiveCount >= effectiveHoldFrames) {
             lastTriggerMs = timestampMs
             reset()
             return candidate
@@ -92,6 +112,13 @@ class FingerCountAndNoseClassifier(
         private const val PINKY_MCP = 17
         private const val PINKY_PIP = 18
         private const val PINKY_TIP = 20
+
+        fun effectiveHoldFramesFor(baseFrames: Int, sensitivity: Float): Int = when {
+            sensitivity >= 1.55f -> (baseFrames - 1).coerceAtLeast(2)
+            sensitivity <= 0.55f -> (baseFrames + 2).coerceAtMost(6)
+            sensitivity <= 0.80f -> (baseFrames + 1).coerceAtMost(5)
+            else -> baseFrames
+        }
 
         fun distance(a: NormalizedPoint, b: NormalizedPoint): Float =
             hypot((a.x - b.x).toDouble(), (a.y - b.y).toDouble()).toFloat()
@@ -117,18 +144,35 @@ class FingerCountAndNoseClassifier(
             return awayFromPinky && awayFromIndex
         }
 
+        fun extractFingerPoseMask(
+            landmarks: List<NormalizedPoint>,
+            noseAnchor: NoseFaceAnchor?,
+            sensitivity: Float = 1.0f
+        ): FingerPoseMask {
+            if (landmarks.size < 21) {
+                return FingerPoseMask(false, false, false, false, false, false)
+            }
+            val thumb = isThumbExtended(landmarks)
+            val index = isFingerExtended(landmarks, INDEX_TIP, INDEX_PIP)
+            val middle = isFingerExtended(landmarks, MIDDLE_TIP, MIDDLE_PIP)
+            val ring = isFingerExtended(landmarks, RING_TIP, RING_PIP)
+            val pinky = isFingerExtended(landmarks, PINKY_TIP, PINKY_PIP)
+            val nearNose = if (noseAnchor != null) {
+                val scale = sensitivity.coerceIn(0.6f, 1.5f)
+                val radius = (noseAnchor.faceWidthNorm * 0.36f * scale).coerceIn(0.05f, 0.28f)
+                distance(landmarks[INDEX_TIP], noseAnchor.nose) <= radius
+            } else {
+                false
+            }
+            return FingerPoseMask(thumb, index, middle, ring, pinky, nearNose)
+        }
+
         /**
          * Returns the exact count of extended fingers (0..5), rotation-invariant.
          */
         fun countExtendedFingers(landmarks: List<NormalizedPoint>): Int {
             if (landmarks.size < 21) return 0
-            var count = 0
-            if (isThumbExtended(landmarks)) count++
-            if (isFingerExtended(landmarks, INDEX_TIP, INDEX_PIP)) count++
-            if (isFingerExtended(landmarks, MIDDLE_TIP, MIDDLE_PIP)) count++
-            if (isFingerExtended(landmarks, RING_TIP, RING_PIP)) count++
-            if (isFingerExtended(landmarks, PINKY_TIP, PINKY_PIP)) count++
-            return count
+            return extractFingerPoseMask(landmarks, null).extendedCount
         }
 
         /**
@@ -137,24 +181,20 @@ class FingerCountAndNoseClassifier(
          */
         fun isOneFingerTouchingNose(
             landmarks: List<NormalizedPoint>,
-            noseAnchor: NoseFaceAnchor?
+            noseAnchor: NoseFaceAnchor?,
+            sensitivity: Float = 1.0f
         ): Boolean {
             if (landmarks.size < 21 || noseAnchor == null) return false
-            val indexUp = isFingerExtended(landmarks, INDEX_TIP, INDEX_PIP)
-            val middleDown = !isFingerExtended(landmarks, MIDDLE_TIP, MIDDLE_PIP)
-            val ringDown = !isFingerExtended(landmarks, RING_TIP, RING_PIP)
-            val pinkyDown = !isFingerExtended(landmarks, PINKY_TIP, PINKY_PIP)
-            if (!indexUp || !middleDown || !ringDown || !pinkyDown) return false
-
-            val radius = (noseAnchor.faceWidthNorm * 0.36f).coerceIn(0.06f, 0.22f)
-            return distance(landmarks[INDEX_TIP], noseAnchor.nose) <= radius
+            val mask = extractFingerPoseMask(landmarks, noseAnchor, sensitivity)
+            return mask.index && !mask.middle && !mask.ring && !mask.pinky && mask.nearNose
         }
 
         fun classifySingleFrame(
             landmarks: List<NormalizedPoint>,
-            noseAnchor: NoseFaceAnchor?
+            noseAnchor: NoseFaceAnchor?,
+            sensitivity: Float = 1.0f
         ): HandGestureType? {
-            if (isOneFingerTouchingNose(landmarks, noseAnchor)) {
+            if (isOneFingerTouchingNose(landmarks, noseAnchor, sensitivity)) {
                 return HandGestureType.NOSE_TOUCH_BOOP
             }
             return when (countExtendedFingers(landmarks)) {

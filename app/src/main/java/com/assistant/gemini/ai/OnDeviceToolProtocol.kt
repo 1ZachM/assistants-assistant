@@ -61,7 +61,7 @@ object OnDeviceToolProtocol {
         RegexOption.IGNORE_CASE
     )
     private val SCREEN_REGEX = Regex(
-        """\b(read\s+(?:the\s+)?screen|what(?:'s|s| is)\s+on\s+(?:my\s+)?screen|tap\s+|click\s+|scroll\s+(?:up|down)|go\s+back|press\s+home)\b""",
+        """\b(read\s+(?:the\s+)?screen|what(?:'s|s| is)\s+on\s+(?:my\s+)?screen|see\s+(?:my\s+)?screen|tap\s+|click\s+|type\s+|scroll\s+(?:up|down)|go\s+back|press\s+home)\b""",
         RegexOption.IGNORE_CASE
     )
     private val MEMORY_SAVE_REGEX = Regex(
@@ -72,6 +72,10 @@ object OnDeviceToolProtocol {
         """\b(what\s+do\s+you\s+remember|check\s+(?:my\s+)?memor\w+|lookup\s+memory|saved\s+preferences?)\b""",
         RegexOption.IGNORE_CASE
     )
+    private val KNOWLEDGE_LOOKUP_REGEX = Regex(
+        """\b(knowledge\s*base|knowledge\s+folder|check\s+knowledge|lookup\s+knowledge|my\s+guides?)\b""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val TOOL_DOCS = mapOf(
         AssistantTools.TOOL_TOGGLE_FLASHLIGHT to
@@ -79,9 +83,11 @@ object OnDeviceToolProtocol {
         AssistantTools.TOOL_OPEN_APP to
             """- open_app: {"app_name": "<app name>"}""",
         AssistantTools.TOOL_NAVIGATE_OSMAND to
-            """- navigate_osmand: {"destination": "<place>", "profile": "car|pedestrian|bicycle|motorcycle"}""",
+            """- navigate_osmand: {"destination": "<favorite or place>", "profile": "car|pedestrian|bicycle|motorcycle"}""",
+        AssistantTools.TOOL_LIST_OSMAND_FAVORITES to
+            """- list_osmand_favorites: {"query": "<optional filter>"}""",
         AssistantTools.TOOL_CONTROL_OSMAND to
-            """- control_osmand: {"action": "pause_navigation|resume_navigation|stop_navigation|show_location"}""",
+            """- control_osmand: {"action": "stop|pause|resume|mute|unmute"}""",
         AssistantTools.TOOL_SEND_TELEGRAM to
             """- send_telegram_message: {"recipient": "<name>", "message": "<text>", "send_immediately": false}""",
         AssistantTools.TOOL_LIST_TASKER_TASKS to
@@ -89,30 +95,41 @@ object OnDeviceToolProtocol {
         AssistantTools.TOOL_RUN_TASKER_TASK to
             """- run_tasker_task: {"task_name": "<task name>"}""",
         AssistantTools.TOOL_PORTER_ACTION to
-            """- porter_device_action: {"action": "toggle_wifi|toggle_bluetooth|force_stop_app|shell|get_setting|put_setting|input_keyevent", ...}""",
+            """- porter_device_action: {"action": "toggle_wifi|toggle_bluetooth|force_stop_app|shell|get_setting|put_setting|keyevent", ...}""",
         AssistantTools.TOOL_SCREEN_ACTION to
-            """- screen_action: {"action": "read_screen|click_text|scroll_down|scroll_up|back|home", "text": "..."}""",
+            """- screen_action: {"action": "read_screen|click|type|scroll_down|scroll_up|back|home", "target_text": "...", "input_text": "..."}""",
         AssistantTools.TOOL_SAVE_MEMORY to
-            """- save_user_preference: {"category": "CONTACT_ALIAS|ROUTING_PREF|APP_RULE|GENERAL_FACT", "fact": "<fact>"}""",
+            """- save_user_preference: {"category": "CONTACT_ALIAS|ROUTING_PREF|APP_RULE|CAPABILITY_KNOWLEDGE|GENERAL_FACT", "fact": "<fact>"}""",
         AssistantTools.TOOL_LOOKUP_MEMORY to
-            """- lookup_user_memory: {"query": "<keyword>"}"""
+            """- lookup_user_memory: {"query": "<keyword>"}""",
+        AssistantTools.TOOL_LOOKUP_KNOWLEDGE to
+            """- lookup_knowledge: {"query": "<keyword>"}"""
     )
 
     fun extractLatestUserText(history: List<AiTurn>): String =
         history.lastOrNull { it is AiTurn.User }?.let { (it as AiTurn.User).text }.orEmpty()
 
+    private fun extractSection(baseSystemInstruction: String, marker: String, maxChars: Int): String {
+        val start = baseSystemInstruction.indexOf(marker)
+        if (start < 0) return ""
+        val after = baseSystemInstruction.substring(start)
+        val nextHeader = after.indexOf("\n\n### ", startIndex = marker.length)
+        val raw = if (nextHeader > 0) after.substring(0, nextHeader) else after.substringBefore("\n\nYou are ")
+        return raw.trim().take(maxChars)
+    }
+
     /**
      * Extracts the injected learned-memories block from [baseSystemInstruction] (if present)
      * so on-device models (Gemma 4, Qwen3, Gemini Nano) always benefit from persistent memory.
      */
-    fun extractLearnedMemoriesBlock(baseSystemInstruction: String): String {
-        val marker = "### Learned User Preferences"
-        val start = baseSystemInstruction.indexOf(marker)
-        if (start < 0) return ""
-        val after = baseSystemInstruction.substring(start)
-        val end = after.indexOf("\n\n")
-        return (if (end > 0) after.substring(0, end) else after).trim()
-    }
+    fun extractLearnedMemoriesBlock(baseSystemInstruction: String): String =
+        extractSection(baseSystemInstruction, "### Learned User Preferences", maxChars = 900)
+
+    fun extractLiveCapabilitiesBlock(baseSystemInstruction: String): String =
+        extractSection(baseSystemInstruction, "### Live Device & App Capabilities", maxChars = 950)
+
+    fun extractKnowledgeBaseBlock(baseSystemInstruction: String): String =
+        extractSection(baseSystemInstruction, "### Assistant Knowledge Base", maxChars = 1200)
 
     /**
      * Returns only the phone tools that plausibly match [userText].
@@ -129,6 +146,7 @@ object OnDeviceToolProtocol {
         }
         if (OSMAND_NAV_REGEX.containsMatchIn(text)) {
             tools += AssistantTools.TOOL_NAVIGATE_OSMAND
+            tools += AssistantTools.TOOL_LIST_OSMAND_FAVORITES
             tools += AssistantTools.TOOL_CONTROL_OSMAND
         }
         if (TELEGRAM_REGEX.containsMatchIn(text)) {
@@ -153,6 +171,9 @@ object OnDeviceToolProtocol {
         if (MEMORY_LOOKUP_REGEX.containsMatchIn(text)) {
             tools += AssistantTools.TOOL_LOOKUP_MEMORY
         }
+        if (KNOWLEDGE_LOOKUP_REGEX.containsMatchIn(text)) {
+            tools += AssistantTools.TOOL_LOOKUP_KNOWLEDGE
+        }
         return tools
     }
 
@@ -161,16 +182,27 @@ object OnDeviceToolProtocol {
         latestUserText: String = ""
     ): String {
         val candidates = detectCandidateTools(latestUserText)
+        val liveCaps = extractLiveCapabilitiesBlock(baseSystemInstruction)
+        val knowledge = extractKnowledgeBaseBlock(baseSystemInstruction)
         val memories = extractLearnedMemoriesBlock(baseSystemInstruction)
 
         if (candidates.isEmpty()) {
             return buildString {
+                if (liveCaps.isNotBlank()) {
+                    appendLine(liveCaps)
+                    appendLine()
+                }
+                if (knowledge.isNotBlank()) {
+                    appendLine(knowledge)
+                    appendLine()
+                }
                 if (memories.isNotBlank()) {
                     appendLine(memories)
                     appendLine()
                 }
                 append(
                     "You are Assistant's Assistant, a concise, helpful on-device Android voice assistant. " +
+                        "Use the Live Capabilities and Knowledge Base above to accurately answer questions about what you can see and control on this phone. " +
                         "Answer naturally in plain English in 1-3 short sentences. Do NOT output JSON or call any tools."
                 )
             }
@@ -187,6 +219,14 @@ object OnDeviceToolProtocol {
         }
 
         return buildString {
+            if (liveCaps.isNotBlank()) {
+                appendLine(liveCaps)
+                appendLine()
+            }
+            if (knowledge.isNotBlank()) {
+                appendLine(knowledge)
+                appendLine()
+            }
             if (memories.isNotBlank()) {
                 appendLine(memories)
                 appendLine()

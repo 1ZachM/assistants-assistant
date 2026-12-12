@@ -14,8 +14,15 @@ class FaceHeadGestureClassifier(
     private val windowMs: Long = 1150L,
     private val cooldownMs: Long = 1800L,
     private val minYawSpanDeg: Float = 18f,
-    private val minPitchSpanDeg: Float = 14f
+    private val minPitchSpanDeg: Float = 14f,
+    sensitivity: Float = 1.0f
 ) {
+    @Volatile
+    var sensitivity: Float = sensitivity.coerceIn(0.25f, 2.0f)
+        set(value) {
+            field = value.coerceIn(0.25f, 2.0f)
+        }
+
     private data class PoseSample(
         val timestampMs: Long,
         val yawDeg: Float,
@@ -51,23 +58,29 @@ class FaceHeadGestureClassifier(
 
         if (samples.size < 4) return null
 
+        val sens = sensitivity
+        val effectiveYawSpan = (minYawSpanDeg / sens).coerceIn(7f, 45f)
+        val effectivePitchSpan = (minPitchSpanDeg / sens).coerceIn(6f, 38f)
+        val effectiveYawStep = (4.5f / sens).coerceIn(2.0f, 12f)
+        val effectivePitchStep = (3.5f / sens).coerceIn(1.5f, 10f)
+
         val yaws = samples.map { it.yawDeg }
         val pitches = samples.map { it.pitchDeg }
         val yawSpan = (yaws.maxOrNull() ?: 0f) - (yaws.minOrNull() ?: 0f)
         val pitchSpan = (pitches.maxOrNull() ?: 0f) - (pitches.minOrNull() ?: 0f)
 
-        val yawReversals = countDirectionReversals(yaws, minStepDeg = 4.5f)
-        val pitchReversals = countDirectionReversals(pitches, minStepDeg = 3.5f)
+        val yawReversals = countDirectionReversals(yaws, minStepDeg = effectiveYawStep)
+        val pitchReversals = countDirectionReversals(pitches, minStepDeg = effectivePitchStep)
 
         // Head Shake Side-to-Side ("No"): strong horizontal yaw oscillation, dominant over pitch
-        if (yawSpan >= minYawSpanDeg && yawReversals >= 1 && yawSpan >= pitchSpan * 1.25f) {
+        if (yawSpan >= effectiveYawSpan && yawReversals >= 1 && yawSpan >= pitchSpan * 1.25f) {
             lastTriggerMs = timestampMs
             samples.clear()
             return HandGestureType.HEAD_SHAKE_NO
         }
 
         // Head Nod Up-and-Down ("Yes"): strong vertical pitch oscillation, dominant over yaw
-        if (pitchSpan >= minPitchSpanDeg && pitchReversals >= 1 && pitchSpan >= yawSpan * 1.15f) {
+        if (pitchSpan >= effectivePitchSpan && pitchReversals >= 1 && pitchSpan >= yawSpan * 1.15f) {
             lastTriggerMs = timestampMs
             samples.clear()
             return HandGestureType.HEAD_NOD_YES

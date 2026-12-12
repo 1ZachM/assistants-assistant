@@ -82,6 +82,7 @@ class HandGestureCameraService : Service() {
     private val motionClassifier = HandMotionClassifier()
     private val headClassifier = FaceHeadGestureClassifier()
     private val fingerClassifier = FingerCountAndNoseClassifier()
+    private val customGestureMatcher = CustomGestureMatcher()
 
     private var faceDetector: FaceDetector? = null
     private var handLandmarker: HandLandmarker? = null
@@ -157,6 +158,11 @@ class HandGestureCameraService : Service() {
         val app = application as? AssistantApp
         val initialMode = app?.preferences?.gesturePowerMode ?: GesturePowerMode.FAST_CHARGING_ONLY
         _powerMode.value = initialMode
+        if (app != null) {
+            _headSensitivity.value = app.preferences.headGestureSensitivity
+            _handSensitivity.value = app.preferences.handGestureSensitivity
+            applySensitivityValues(app.preferences.headGestureSensitivity, app.preferences.handGestureSensitivity)
+        }
 
         val hasCamera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
@@ -396,15 +402,42 @@ class HandGestureCameraService : Service() {
         fingerClassifier.reset()
     }
 
+    private fun applySensitivityValues(headSens: Float, handSens: Float) {
+        headClassifier.sensitivity = headSens
+        motionClassifier.sensitivity = handSens
+        fingerClassifier.sensitivity = handSens
+    }
+
     private fun analyzeImage(image: Image, timestampMs: Long) {
-        // 1. Lightweight optical-flow downsampled grid for Wave & Swipes
+        val app = application as? AssistantApp
+        applySensitivityValues(_headSensitivity.value, _handSensitivity.value)
+        val customDefs = app?.preferences?.getCustomGestures().orEmpty()
+
+        // 1. Lightweight optical-flow downsampled grid for Wave, Swipes & Custom Motion Sequences
         val gridW = 40
         val gridH = 30
         val grid = downsampleLuma(image, gridW, gridH)
         if (grid != null) {
             val motionGesture = motionClassifier.processFrame(grid, gridW, gridH, timestampMs)
             if (motionGesture != null) {
-                onGestureDetected(motionGesture)
+                val dir = when (motionGesture) {
+                    HandGestureType.SWIPE_UP -> MotionDirection.UP
+                    HandGestureType.SWIPE_DOWN -> MotionDirection.DOWN
+                    HandGestureType.SWIPE_LEFT -> MotionDirection.LEFT
+                    HandGestureType.SWIPE_RIGHT -> MotionDirection.RIGHT
+                    HandGestureType.WAVE_TRIGGER -> MotionDirection.WAVE
+                    else -> null
+                }
+                val matchedMotion = if (dir != null) {
+                    customGestureMatcher.recordMotionDirection(dir, customDefs, timestampMs)
+                } else {
+                    null
+                }
+                if (matchedMotion != null) {
+                    onCustomGestureDetected(matchedMotion)
+                } else {
+                    onGestureDetected(motionGesture)
+                }
             }
         }
 
@@ -446,7 +479,7 @@ class HandGestureCameraService : Service() {
                     }
             }
 
-            // 2b. MediaPipe Hand Landmarker (1–5 fingers held up + 1-finger nose touch!)
+            // 2b. MediaPipe Hand Landmarker (Custom Hand Symbols FIRST, then 1–5 fingers & nose touch!)
             val hl = handLandmarker
             if (hl != null) {
                 runCatching {
@@ -460,9 +493,21 @@ class HandGestureCameraService : Service() {
                         } else {
                             null
                         }
-                        val handGesture = fingerClassifier.processLandmarks(points, freshNose, timestampMs)
-                        if (handGesture != null) {
-                            onGestureDetected(handGesture)
+                        val customSymbol = customGestureMatcher.matchHandSymbol(
+                            landmarks = points,
+                            noseAnchor = freshNose,
+                            definitions = customDefs,
+                            timestampMs = timestampMs,
+                            sensitivity = _handSensitivity.value
+                        )
+                        if (customSymbol != null) {
+                            fingerClassifier.reset()
+                            onCustomGestureDetected(customSymbol)
+                        } else {
+                            val handGesture = fingerClassifier.processLandmarks(points, freshNose, timestampMs)
+                            if (handGesture != null) {
+                                onGestureDetected(handGesture)
+                            }
                         }
                     } else {
                         fingerClassifier.reset()
@@ -471,6 +516,51 @@ class HandGestureCameraService : Service() {
             }
         } finally {
             bitmap.recycle()
+        }
+    }
+
+    private fun onCustomGestureDetected(def: CustomGestureDefinition) {
+        val app = application as? AssistantApp ?: return
+        AppLogger.info("HandGesture", "Triggered custom gesture '${def.name}' (${def.actionSummary()}).")
+        _state.value = _state.value.copy(lastGestureLabel = "Custom: ${def.name}")
+
+        serviceScope.launch {
+            when (def.triggerType) {
+                CustomGestureTriggerType.BUILTIN_ACTION -> {
+                    val action = runCatching { CameraGestureAction.valueOf(def.builtinActionName) }
+                        .getOrDefault(CameraGestureAction.START_VOICE_MIC)
+                    executeCameraAction(app, action, fingerCount = null)
+                }
+
+                CustomGestureTriggerType.AI_COMMAND -> {
+                    val cmd = def.commandText.trim()
+                    if (cmd.isNotEmpty()) {
+                        app.ttsManager.stop()
+                        app.orchestrator.handleUserInput(cmd)
+                    }
+                }
+
+                CustomGestureTriggerType.TASKER_TASK -> {
+                    val taskName = def.commandText.trim()
+                    if (taskName.isNotEmpty()) {
+                        val res = app.taskerController.runTask(taskName)
+                        AppLogger.info("HandGesture", "Custom gesture Tasker result: ${res.message}")
+                    }
+                }
+
+                CustomGestureTriggerType.LAUNCH_APP -> {
+                    val query = def.commandText.trim()
+                    val resolved = app.installedAppsRepository.resolvePackageForQuery(query)
+                    if (resolved != null) {
+                        val launch = packageManager.getLaunchIntentForPackage(resolved.first)?.apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        if (launch != null) {
+                            runCatching { startActivity(launch) }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -763,6 +853,8 @@ class HandGestureCameraService : Service() {
         private const val ACTION_STOP = "com.assistant.gemini.action.STOP_HAND_GESTURES"
 
         private val _powerMode = MutableStateFlow(GesturePowerMode.FAST_CHARGING_ONLY)
+        private val _headSensitivity = MutableStateFlow(1.0f)
+        private val _handSensitivity = MutableStateFlow(1.0f)
 
         private val _state = MutableStateFlow(HandGestureUiState())
         val state: StateFlow<HandGestureUiState> = _state.asStateFlow()
@@ -770,6 +862,11 @@ class HandGestureCameraService : Service() {
         fun updatePowerMode(mode: GesturePowerMode) {
             _powerMode.value = mode
             _state.value = _state.value.copy(powerMode = mode)
+        }
+
+        fun updateSensitivity(headSensitivity: Float, handSensitivity: Float) {
+            _headSensitivity.value = headSensitivity.coerceIn(0.25f, 2.0f)
+            _handSensitivity.value = handSensitivity.coerceIn(0.25f, 2.0f)
         }
 
         fun start(context: Context) {

@@ -64,6 +64,11 @@ data class SettingsBackupPayload(
     val wakePhrasesRaw: String = AppPreferences.DEFAULT_WAKE_PHRASES,
     val triggerHapticFeedback: Boolean = true,
     val handGestureEnabled: Boolean = false,
+    val headGestureSensitivity: Float = AppPreferences.DEFAULT_GESTURE_SENSITIVITY,
+    val handGestureSensitivity: Float = AppPreferences.DEFAULT_GESTURE_SENSITIVITY,
+    val customGesturesJson: String = "",
+    val knowledgePromptInjectionEnabled: Boolean = true,
+    val disabledKnowledgeDocs: Set<String> = emptySet(),
     val gesturePowerMode: String = com.assistant.gemini.gesture.GesturePowerMode.FAST_CHARGING_ONLY.name,
     val noseTouchAction: String = com.assistant.gemini.gesture.CameraGestureAction.PRIVACY_SHHH_MUTE.name,
     val fingersAnswerMultipleChoice: Boolean = true,
@@ -161,6 +166,11 @@ class SettingsBackupManager(
             wakePhrasesRaw = preferences.wakePhrasesRaw,
             triggerHapticFeedback = preferences.triggerHapticFeedback,
             handGestureEnabled = preferences.handGestureEnabled,
+            headGestureSensitivity = preferences.headGestureSensitivity,
+            handGestureSensitivity = preferences.handGestureSensitivity,
+            customGesturesJson = preferences.customGesturesJson,
+            knowledgePromptInjectionEnabled = preferences.knowledgePromptInjectionEnabled,
+            disabledKnowledgeDocs = preferences.disabledKnowledgeDocs,
             gesturePowerMode = preferences.gesturePowerMode.name,
             noseTouchAction = preferences.noseTouchAction.name,
             fingersAnswerMultipleChoice = preferences.fingersAnswerMultipleChoice,
@@ -249,6 +259,13 @@ class SettingsBackupManager(
         preferences.wakePhrasesRaw = p.wakePhrasesRaw
         preferences.triggerHapticFeedback = p.triggerHapticFeedback
         preferences.handGestureEnabled = p.handGestureEnabled
+        preferences.headGestureSensitivity = p.headGestureSensitivity
+        preferences.handGestureSensitivity = p.handGestureSensitivity
+        if (p.customGesturesJson.isNotBlank()) {
+            preferences.customGesturesJson = p.customGesturesJson
+        }
+        preferences.knowledgePromptInjectionEnabled = p.knowledgePromptInjectionEnabled
+        preferences.disabledKnowledgeDocs = p.disabledKnowledgeDocs
         runCatching { com.assistant.gemini.gesture.GesturePowerMode.valueOf(p.gesturePowerMode) }.getOrNull()?.let {
             preferences.gesturePowerMode = it
         }

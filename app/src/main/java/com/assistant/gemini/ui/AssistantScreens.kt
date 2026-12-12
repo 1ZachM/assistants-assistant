@@ -1338,6 +1338,12 @@ private fun SettingsTab(
             onOpenHelpTopic = onOpenHelpTopic
         )
 
+        // 3B2. Controlled AI Capabilities & Knowledge/ Subfolder (Local + Sync Folder + Memory DB Injection)
+        ControlledKnowledgeBaseCard(
+            app = app,
+            onOpenHelpTopic = onOpenHelpTopic
+        )
+
         // 3C. Settings & App Configuration Backup / Restore (Local, Drive, Nextcloud, MEGA)
         SettingsBackupAndRestoreCard(
             app = app,

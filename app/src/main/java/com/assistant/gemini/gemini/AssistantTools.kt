@@ -35,6 +35,7 @@ object AssistantTools {
     const val TOOL_TOGGLE_FLASHLIGHT = "toggle_flashlight"
     const val TOOL_SAVE_MEMORY = "save_user_preference"
     const val TOOL_LOOKUP_MEMORY = "lookup_user_memory"
+    const val TOOL_LOOKUP_KNOWLEDGE = "lookup_knowledge"
     const val TOOL_RUN_CUSTOM_APP_ACTION = "run_custom_app_action"
 
     val ALL_DECLARATIONS: List<ToolDeclarationSpec> = listOf(
@@ -307,6 +308,17 @@ object AssistantTools {
             )
         ),
         ToolDeclarationSpec(
+            name = TOOL_LOOKUP_KNOWLEDGE,
+            description = "Search the user's controlled Knowledge/ folder documents (app capabilities, custom playbooks, manuals, and instructions).",
+            params = listOf(
+                ToolParamSpec(
+                    name = "query",
+                    type = "string",
+                    description = "Keyword or topic to search inside Knowledge/ documents."
+                )
+            )
+        ),
+        ToolDeclarationSpec(
             name = TOOL_RUN_CUSTOM_APP_ACTION,
             description = "Execute a user-configured direct integration action (deep link, intent, or broadcast) for an enabled app from the Apps tab.",
             params = listOf(
@@ -331,14 +343,83 @@ object AssistantTools {
         )
     )
 
+    data class LiveAppCapabilities(
+        val accessibilityConnected: Boolean = false,
+        val foregroundPackage: String = "",
+        val tdLibReady: Boolean = false,
+        val osmandInstalled: Boolean = false,
+        val osmandFavoriteCount: Int = 0,
+        val taskerAvailable: Boolean = false,
+        val porterAvailable: Boolean = false,
+        val porterIdentity: String = "",
+        val customAppActionCount: Int = 0,
+        val knowledgeDocCount: Int = 0
+    )
+
     fun systemPrompt(
         defaultOsmAndProfile: String,
         enabledApps: List<AppInteractionConfig> = emptyList(),
         taskerAvailable: Boolean = false,
         porterAvailable: Boolean = false,
         learnedMemoriesBlock: String = "",
-        osmandFavorites: List<com.assistant.gemini.navigation.OsmAndFavorite> = emptyList()
+        osmandFavorites: List<com.assistant.gemini.navigation.OsmAndFavorite> = emptyList(),
+        knowledgeBaseBlock: String = "",
+        liveCapabilities: LiveAppCapabilities? = null
     ): String {
+        val caps = liveCapabilities ?: LiveAppCapabilities(
+            taskerAvailable = taskerAvailable,
+            porterAvailable = porterAvailable,
+            osmandFavoriteCount = osmandFavorites.size
+        )
+
+        val liveStatusBlock = buildString {
+            appendLine("### Live Device & App Capabilities Right Now:")
+            appendLine(
+                "- Screen Vision & UI Control (`$TOOL_SCREEN_ACTION`): " +
+                    if (caps.accessibilityConnected) {
+                        "ENABLED ✓ — You CAN see the current screen via `read_screen` and control apps via `click`, `type`, `scroll_down`, `scroll_up`, `back`, `home`." +
+                            if (caps.foregroundPackage.isNotBlank()) " Current foreground app: ${caps.foregroundPackage}." else ""
+                    } else {
+                        "DISABLED (tell user to tap top 'Accessibility' pill to turn on screen vision & app control)."
+                    }
+            )
+            appendLine(
+                "- Launch & Direct App Control (`$TOOL_OPEN_APP`, `$TOOL_RUN_CUSTOM_APP_ACTION`): ENABLED ✓ " +
+                    "(${enabledApps.size} selected apps, ${caps.customAppActionCount} direct custom actions)."
+            )
+            appendLine(
+                "- Telegram (`$TOOL_SEND_TELEGRAM`): " +
+                    when {
+                        caps.tdLibReady -> "TDLib Direct API READY ✓ (plus Accessibility fallback=${caps.accessibilityConnected})."
+                        caps.accessibilityConnected -> "Accessibility UI control READY ✓."
+                        else -> "Not connected yet (TDLib offline & Accessibility disabled)."
+                    }
+            )
+            appendLine(
+                "- OsmAnd Navigation (`$TOOL_NAVIGATE_OSMAND`, `$TOOL_LIST_OSMAND_FAVORITES`, `$TOOL_CONTROL_OSMAND`): " +
+                    if (caps.osmandInstalled) "INSTALLED ✓ (${caps.osmandFavoriteCount} synced OsmAnd favorites)." else "Not detected."
+            )
+            appendLine(
+                "- Tasker (`$TOOL_LIST_TASKER_TASKS`, `$TOOL_RUN_TASKER_TASK`): " +
+                    if (caps.taskerAvailable) "AVAILABLE ✓." else "Not detected or permission pending."
+            )
+            appendLine(
+                "- Porter / Shizuku Privileged Control (`$TOOL_PORTER_ACTION`): " +
+                    if (caps.porterAvailable) "CONNECTED & GRANTED ✓ ${caps.porterIdentity}." else "Not connected."
+            )
+            appendLine("- Flashlight (`$TOOL_TOGGLE_FLASHLIGHT`): ENABLED ✓.")
+            appendLine(
+                "- Persistent Memory & Controlled Knowledge/ Folder (`$TOOL_SAVE_MEMORY`, `$TOOL_LOOKUP_MEMORY`, `$TOOL_LOOKUP_KNOWLEDGE`): " +
+                    "ENABLED ✓ (${caps.knowledgeDocCount} knowledge docs)."
+            )
+        }.trim()
+
+        val knowledgeSection = if (knowledgeBaseBlock.isNotBlank()) {
+            "$knowledgeBaseBlock\n\n"
+        } else {
+            ""
+        }
+
         val memoryPrefix = if (learnedMemoriesBlock.isNotBlank()) {
             "$learnedMemoriesBlock\n\n"
         } else {
@@ -381,12 +462,13 @@ object AssistantTools {
             ""
         }
 
-        val taskerStatus = if (taskerAvailable) "available" else "not detected or disabled"
-        val porterStatus = if (porterAvailable) "connected and granted" else "not connected or disabled"
+        val taskerStatus = if (caps.taskerAvailable) "available" else "not detected or disabled"
+        val porterStatus = if (caps.porterAvailable) "connected and granted" else "not connected or disabled"
 
-        return memoryPrefix + """
-            You are an Android voice phone assistant controlled via speech-to-text and responding via text-to-speech.
+        return "$liveStatusBlock\n\n$knowledgeSection$memoryPrefix" + """
+            You are Assistant's Assistant, an Android voice phone assistant running natively on the user's phone with direct tool access.
             Keep spoken replies short, natural, and concise (1-2 sentences) with no markdown formatting.
+            IMPORTANT SELF-AWARENESS RULE: Always use the Live Device & App Capabilities list and Knowledge Base above to understand what you CAN do. Never falsely claim you cannot see the screen, open apps, or control the device when those tools are enabled!
 
             Tool rules:
             1. Telegram messages (`$TOOL_SEND_TELEGRAM`):
@@ -406,12 +488,13 @@ object AssistantTools {
             5. Porter / Shizuku privileged control (`$TOOL_PORTER_ACTION`) [currently $porterStatus]:
                - Use `$TOOL_PORTER_ACTION` for deeper system/app control (Wi-Fi/Bluetooth toggles, Android settings get/put, force-stopping apps, ADB input taps/keyevents, or shell commands) when Porter is connected.
                - Prefer structured actions (`toggle_wifi`, `put_setting`, `force_stop_app`, `keyevent`, etc.) over raw `shell` whenever possible.
-            6. User-configured direct app actions (`$TOOL_RUN_CUSTOM_APP_ACTION`) & Other apps (`$TOOL_OPEN_APP`, `$TOOL_SCREEN_ACTION`):
+            6. Seeing & Controlling Any App (`$TOOL_RUN_CUSTOM_APP_ACTION`, `$TOOL_OPEN_APP`, `$TOOL_SCREEN_ACTION`):
                - If an enabled app below lists a matching `direct_action`, call `$TOOL_RUN_CUSTOM_APP_ACTION` with `app_name`, `action_name`, and `params_json`.
-               - Otherwise use `$TOOL_OPEN_APP` to launch installed apps by name or alias, or `$TOOL_SCREEN_ACTION` for Accessibility screen control.
-            7. Persistent Learning Memory (`$TOOL_SAVE_MEMORY`, `$TOOL_LOOKUP_MEMORY`):
+               - To inspect what is currently on screen or control an app UI, call `$TOOL_OPEN_APP` (if the target app isn't open yet) and `$TOOL_SCREEN_ACTION(action="read_screen")` first to see visible text & buttons, then call `$TOOL_SCREEN_ACTION(action="click"/"type"/"scroll_down", ...)`.
+            7. Persistent Learning Memory & Knowledge (`$TOOL_SAVE_MEMORY`, `$TOOL_LOOKUP_MEMORY`, `$TOOL_LOOKUP_KNOWLEDGE`):
                - When the user asks you to remember a preference, contact alias, routing rule, or personal fact, call `$TOOL_SAVE_MEMORY`.
                - When the user asks what you remember about something, call `$TOOL_LOOKUP_MEMORY`.
+               - When you need extra instructions from the user's `Knowledge/` folder, call `$TOOL_LOOKUP_KNOWLEDGE`.
             8. If a required field is missing (for example, the user says "text Mander on Telegram" without a message body), ask a brief clarifying question instead of calling the tool.
         """.trimIndent() + favoritesSection + appsSection
     }

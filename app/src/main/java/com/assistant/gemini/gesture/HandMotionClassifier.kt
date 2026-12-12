@@ -14,8 +14,15 @@ import kotlin.math.abs
 class HandMotionClassifier(
     private val cooldownMs: Long = 1800L,
     private val pixelDiffThreshold: Int = 26,
-    private val minActiveRatio: Float = 0.08f
+    private val minActiveRatio: Float = 0.08f,
+    sensitivity: Float = 1.0f
 ) {
+    @Volatile
+    var sensitivity: Float = sensitivity.coerceIn(0.25f, 2.0f)
+        set(value) {
+            field = value.coerceIn(0.25f, 2.0f)
+        }
+
     private var prevFrame: ByteArray? = null
     private var lastTriggerMs: Long? = null
 
@@ -55,6 +62,12 @@ class HandMotionClassifier(
             return null
         }
 
+        val sens = sensitivity
+        val effectivePixelDiff = (pixelDiffThreshold / sens).toInt().coerceIn(12, 65)
+        val effectiveMinActive = (minActiveRatio / sens).coerceIn(0.03f, 0.22f)
+        val effectiveSwipeTravel = (0.24f / kotlin.math.sqrt(sens.toDouble()).toFloat()).coerceIn(0.14f, 0.42f)
+        val effectiveWaveRatio = (0.14f / sens).coerceIn(0.07f, 0.30f)
+
         var changedCount = 0
         var sumX = 0L
         var sumY = 0L
@@ -66,7 +79,7 @@ class HandMotionClassifier(
                 val idx = rowOffset + x
                 val curr = lumaGrid[idx].toInt() and 0xFF
                 val prev = previous[idx].toInt() and 0xFF
-                if (abs(curr - prev) >= pixelDiffThreshold) {
+                if (abs(curr - prev) >= effectivePixelDiff) {
                     changedCount++
                     sumX += x
                     sumY += y
@@ -81,7 +94,7 @@ class HandMotionClassifier(
             recentSamples.removeFirst()
         }
 
-        if (activeRatio < minActiveRatio) {
+        if (activeRatio < effectiveMinActive) {
             return null
         }
 
@@ -97,22 +110,22 @@ class HandMotionClassifier(
         val dy = last.cy - first.cy
         val spanMs = last.timestampMs - first.timestampMs
 
-        // 1. Directional Swipe detection (crisp travel across >= 24% of frame within 120..650ms)
+        // 1. Directional Swipe detection
         if (spanMs in 100L..650L) {
-            if (abs(dy) >= 0.24f && abs(dy) > abs(dx) * 1.35f) {
+            if (abs(dy) >= effectiveSwipeTravel && abs(dy) > abs(dx) * 1.35f) {
                 lastTriggerMs = timestampMs
                 recentSamples.clear()
                 return if (dy < 0f) HandGestureType.SWIPE_UP else HandGestureType.SWIPE_DOWN
             }
-            if (abs(dx) >= 0.24f && abs(dx) > abs(dy) * 1.35f) {
+            if (abs(dx) >= effectiveSwipeTravel && abs(dx) > abs(dy) * 1.35f) {
                 lastTriggerMs = timestampMs
                 recentSamples.clear()
                 return if (dx < 0f) HandGestureType.SWIPE_LEFT else HandGestureType.SWIPE_RIGHT
             }
         }
 
-        // 2. Centered Wave / Palm Motion (4+ consecutive high-motion frames in ~300..650ms)
-        if (recentSamples.size >= 4 && recentSamples.count { it.activeRatio >= 0.14f } >= 4) {
+        // 2. Centered Wave / Palm Motion
+        if (recentSamples.size >= 4 && recentSamples.count { it.activeRatio >= effectiveWaveRatio } >= 4) {
             lastTriggerMs = timestampMs
             recentSamples.clear()
             return HandGestureType.WAVE_TRIGGER

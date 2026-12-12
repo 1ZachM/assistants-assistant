@@ -17,9 +17,10 @@ object MemoryCategory {
     const val CONTACT_ALIAS = "CONTACT_ALIAS"
     const val ROUTING_PREF = "ROUTING_PREF"
     const val APP_RULE = "APP_RULE"
+    const val CAPABILITY_KNOWLEDGE = "CAPABILITY_KNOWLEDGE"
     const val GENERAL_FACT = "GENERAL_FACT"
 
-    val ALL = listOf(CONTACT_ALIAS, ROUTING_PREF, APP_RULE, GENERAL_FACT)
+    val ALL = listOf(CONTACT_ALIAS, ROUTING_PREF, APP_RULE, CAPABILITY_KNOWLEDGE, GENERAL_FACT)
 
     fun normalize(raw: String?): String {
         val cleaned = raw?.trim()?.uppercase()?.replace('-', '_')?.replace(' ', '_').orEmpty()
@@ -27,6 +28,7 @@ object MemoryCategory {
             cleaned in ALL -> cleaned
             cleaned.contains("CONTACT") || cleaned.contains("ALIAS") || cleaned.contains("PERSON") -> CONTACT_ALIAS
             cleaned.contains("ROUT") || cleaned.contains("NAV") || cleaned.contains("OSMAND") -> ROUTING_PREF
+            cleaned.contains("CAPAB") || cleaned.contains("KNOWLEDGE") || cleaned.contains("GUIDE") || cleaned.contains("SKILL") -> CAPABILITY_KNOWLEDGE
             cleaned.contains("APP") || cleaned.contains("RULE") || cleaned.contains("TASK") -> APP_RULE
             else -> GENERAL_FACT
         }
@@ -36,6 +38,7 @@ object MemoryCategory {
         CONTACT_ALIAS -> "Contact Alias"
         ROUTING_PREF -> "Routing Pref"
         APP_RULE -> "App Rule"
+        CAPABILITY_KNOWLEDGE -> "Capability / Knowledge"
         else -> "General Fact"
     }
 }

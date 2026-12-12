@@ -57,6 +57,8 @@ class AssistantApp : Application() {
         private set
     lateinit var memoryRepository: MemoryRepository
         private set
+    lateinit var knowledgeBaseManager: com.assistant.gemini.memory.KnowledgeBaseManager
+        private set
     lateinit var folderMemorySyncManager: com.assistant.gemini.sync.FolderMemorySyncManager
         private set
     lateinit var settingsBackupManager: SettingsBackupManager
@@ -107,6 +109,7 @@ class AssistantApp : Application() {
         porterController = PorterController(this)
         installedAppsRepository = InstalledAppsRepository(this, preferences)
         memoryRepository = MemoryRepository(this, preferences)
+        knowledgeBaseManager = com.assistant.gemini.memory.KnowledgeBaseManager(this, preferences)
         folderMemorySyncManager = com.assistant.gemini.sync.FolderMemorySyncManager(this, preferences, memoryRepository)
         fastChargerMonitor = com.assistant.gemini.gesture.FastChargerMonitor(this).also { it.start() }
         handLandmarkerModelManager = com.assistant.gemini.gesture.HandLandmarkerModelManager(this)
@@ -145,7 +148,8 @@ class AssistantApp : Application() {
             porterController = porterController,
             installedAppsRepository = installedAppsRepository,
             memoryRepository = memoryRepository,
-            osmAndFavoritesRepository = osmAndFavoritesRepository
+            osmAndFavoritesRepository = osmAndFavoritesRepository,
+            knowledgeBaseManager = knowledgeBaseManager
         )
         orchestrator = AssistantOrchestrator(
             preferences = preferences,
@@ -156,13 +160,17 @@ class AssistantApp : Application() {
             porterController = porterController,
             installedAppsRepository = installedAppsRepository,
             memoryRepository = memoryRepository,
-            osmAndFavoritesRepository = osmAndFavoritesRepository
+            osmAndFavoritesRepository = osmAndFavoritesRepository,
+            knowledgeBaseManager = knowledgeBaseManager,
+            isOsmAndInstalled = { osmAndController.isInstalled() },
+            isTdLibReady = { tdLibManager.authState.value is com.assistant.gemini.telegram.TdAuthUiState.Ready }
         )
         updateChecker = UpdateChecker()
 
-        // Pre-warm Room memory list in background
+        // Pre-warm Room memory list & seed editable AI Capability Knowledge guides in background
         appInitScope.launch {
             memoryRepository.refreshFacts()
+            knowledgeBaseManager.ensureDefaultGuidesSeeded()
         }
 
         // Auto-start TDLib if user already saved Telegram API credentials
@@ -194,6 +202,10 @@ class AssistantApp : Application() {
 
     fun syncHandGestureService() {
         com.assistant.gemini.gesture.HandGestureCameraService.updatePowerMode(preferences.gesturePowerMode)
+        com.assistant.gemini.gesture.HandGestureCameraService.updateSensitivity(
+            headSensitivity = preferences.headGestureSensitivity,
+            handSensitivity = preferences.handGestureSensitivity
+        )
         val hasCamera = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.CAMERA

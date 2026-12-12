@@ -9,20 +9,30 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,17 +45,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.assistant.gemini.AssistantApp
 import com.assistant.gemini.gesture.CameraGestureAction
+import com.assistant.gemini.gesture.CustomGestureDefinition
+import com.assistant.gemini.gesture.CustomGestureKind
+import com.assistant.gemini.gesture.CustomGesturePresets
+import com.assistant.gemini.gesture.CustomGestureTriggerType
 import com.assistant.gemini.gesture.GesturePowerMode
 import com.assistant.gemini.gesture.HandGestureCameraService
+import com.assistant.gemini.gesture.MotionDirection
 import com.assistant.gemini.overlay.FloatingBubbleFeature
 import com.assistant.gemini.overlay.FloatingBubbleOverlayService
 import kotlinx.coroutines.launch
+import java.util.Locale
+import java.util.UUID
 
 /**
  * Settings card for:
  * 1. Front-Facing Camera Gestures (Head Nod "Yes", Head Shake "No", 1-Finger Nose Touch,
- *    1–5 Fingers Held Up, Wave & Swipes) with selectable Power Mode (Fast Charge Only /
- *    Slow + Fast Charge / No Charging Needed).
+ *    1–5 Fingers Held Up, Wave & Swipes) with selectable Power Mode, live Head & Hand Sensitivity
+ *    sliders, and a Custom Gesture Builder (Hand Symbols + Hand Motion Sequences).
  * 2. Movable Floating Control Bubbles Overlay (add/subtract any feature bubble, including
  *    Bring App Forward, Wake On/Off, Camera Gestures On/Off, Quick Mic, Flashlight, Mute).
  */
@@ -70,6 +87,11 @@ fun HandGesturesAndFloatingBubblesCard(
     var powerMode by remember(gestureState.powerMode) {
         mutableStateOf(app.preferences.gesturePowerMode)
     }
+    var headSensitivity by remember { mutableFloatStateOf(app.preferences.headGestureSensitivity) }
+    var handSensitivity by remember { mutableFloatStateOf(app.preferences.handGestureSensitivity) }
+    var customGestures by remember { mutableStateOf(app.preferences.getCustomGestures()) }
+    var showBuildGestureDialog by remember { mutableStateOf(false) }
+
     var noseAction by remember { mutableStateOf(app.preferences.noseTouchAction) }
     var fingersMultipleChoice by remember { mutableStateOf(app.preferences.fingersAnswerMultipleChoice) }
     var finger1Action by remember { mutableStateOf(app.preferences.getFingerGestureAction(1)) }
@@ -106,7 +128,7 @@ fun HandGesturesAndFloatingBubblesCard(
                 }
             }
 
-            // 1. Front-Facing Camera Gestures (Head Nod/Shake, Nose Touch, 1-5 Fingers, Motion)
+            // 1. Front-Facing Camera Gestures (Head Nod/Shake, Nose Touch, 1-5 Fingers, Custom Gestures)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -176,6 +198,55 @@ fun HandGesturesAndFloatingBubblesCard(
                     }
                 )
 
+                // Sensitivity Sliders for Head & Hand Gestures (updates live!)
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Head Gesture Sensitivity (Nod / Shake)", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = formatSensitivityLabel(headSensitivity),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = headSensitivity,
+                        onValueChange = { value ->
+                            headSensitivity = value
+                            app.preferences.headGestureSensitivity = value
+                            HandGestureCameraService.updateSensitivity(headSensitivity, handSensitivity)
+                        },
+                        valueRange = 0.25f..2.0f,
+                        steps = 6
+                    )
+                }
+
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Hand Gesture Sensitivity (Symbols & Swipes)", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            text = formatSensitivityLabel(handSensitivity),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = handSensitivity,
+                        onValueChange = { value ->
+                            handSensitivity = value
+                            app.preferences.handGestureSensitivity = value
+                            HandGestureCameraService.updateSensitivity(headSensitivity, handSensitivity)
+                        },
+                        valueRange = 0.25f..2.0f,
+                        steps = 6
+                    )
+                }
+
                 // Built-in Head & Motion Gestures Summary
                 Text(
                     text = "Built-in Head & Motion Gestures (works immediately offline):\n" +
@@ -187,7 +258,7 @@ fun HandGesturesAndFloatingBubblesCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                // MediaPipe Hand Landmarker (~7.8 MB) for 1–5 Fingers & Precision Nose Touch
+                // MediaPipe Hand Landmarker (~7.8 MB) for 1–5 Fingers, Nose Touch & Hand Symbols
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -234,6 +305,89 @@ fun HandGesturesAndFloatingBubblesCard(
                         )
                     }
                 }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.surface)
+
+                // Custom Gesture Builder (Hand Symbols + Hand Motions)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Custom Gestures (${customGestures.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Button(onClick = { showBuildGestureDialog = true }) {
+                        Text("+ Build Gesture")
+                    }
+                }
+                Text(
+                    text = "Build your own Hand Symbols (any 5-finger sign like Thumbs Up, Rock/Horns, Shaka, Fist) or Hand Motion sequences (e.g. Left → Right) to run actions, AI commands, Tasker tasks, or apps.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text("Quick Presets (tap to add):", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CustomGesturePresets.all().forEach { preset ->
+                        val alreadyAdded = customGestures.any { it.id == preset.id }
+                        AssistChip(
+                            enabled = !alreadyAdded,
+                            onClick = {
+                                val updated = customGestures + preset
+                                customGestures = updated
+                                app.preferences.saveCustomGestures(updated)
+                            },
+                            label = { Text(if (alreadyAdded) "${preset.name} ✓" else "+ ${preset.name}") }
+                        )
+                    }
+                }
+
+                customGestures.forEach { def ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = def.enabled,
+                            onCheckedChange = { checked ->
+                                val updated = customGestures.map {
+                                    if (it.id == def.id) it.copy(enabled = checked) else it
+                                }
+                                customGestures = updated
+                                app.preferences.saveCustomGestures(updated)
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(def.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = "${def.patternSummary()} → ${def.actionSummary()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                val updated = customGestures.filterNot { it.id == def.id }
+                                customGestures = updated
+                                app.preferences.saveCustomGestures(updated)
+                            }
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete custom gesture")
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.surface)
 
                 // 1-Finger Nose Touch ("Boop") Customizable Action
                 val noseOptions = listOf(
@@ -452,6 +606,230 @@ fun HandGesturesAndFloatingBubblesCard(
             }
         }
     }
+
+    if (showBuildGestureDialog) {
+        BuildCustomGestureDialog(
+            onDismiss = { showBuildGestureDialog = false },
+            onSave = { newDef ->
+                val updated = customGestures + newDef
+                customGestures = updated
+                app.preferences.saveCustomGestures(updated)
+                showBuildGestureDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun BuildCustomGestureDialog(
+    onDismiss: () -> Unit,
+    onSave: (CustomGestureDefinition) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var kind by remember { mutableStateOf(CustomGestureKind.HAND_SYMBOL) }
+
+    // Hand Symbol finger toggles
+    var thumb by remember { mutableStateOf(true) }
+    var index by remember { mutableStateOf(false) }
+    var middle by remember { mutableStateOf(false) }
+    var ring by remember { mutableStateOf(false) }
+    var pinky by remember { mutableStateOf(true) }
+    var nearNose by remember { mutableStateOf(false) }
+
+    // Hand Motion sequence steps
+    var step1 by remember { mutableStateOf(MotionDirection.LEFT) }
+    var step2 by remember { mutableStateOf<MotionDirection?>(MotionDirection.RIGHT) }
+
+    // Trigger binding
+    var triggerType by remember { mutableStateOf(CustomGestureTriggerType.BUILTIN_ACTION) }
+    var builtinAction by remember { mutableStateOf(CameraGestureAction.TOGGLE_FLASHLIGHT) }
+    var commandText by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Build New Custom Gesture") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Gesture Name") },
+                    placeholder = { Text("e.g. Shaka Mic or Left-Right Home") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text("Gesture Type", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CustomGestureKind.entries.forEach { k ->
+                        FilterChip(
+                            selected = kind == k,
+                            onClick = { kind = k },
+                            label = { Text(k.label) }
+                        )
+                    }
+                }
+
+                if (kind == CustomGestureKind.HAND_SYMBOL) {
+                    Text("Extended Fingers (select exact sign):", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(selected = thumb, onClick = { thumb = !thumb }, label = { Text("Thumb") })
+                        FilterChip(selected = index, onClick = { index = !index }, label = { Text("Index") })
+                        FilterChip(selected = middle, onClick = { middle = !middle }, label = { Text("Middle") })
+                        FilterChip(selected = ring, onClick = { ring = !ring }, label = { Text("Ring") })
+                        FilterChip(selected = pinky, onClick = { pinky = !pinky }, label = { Text("Pinky") })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = nearNose, onCheckedChange = { nearNose = it })
+                        Text("Require hand near nose / face", style = MaterialTheme.typography.bodySmall)
+                    }
+                } else {
+                    Text("Motion Step 1:", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        MotionDirection.entries.forEach { dir ->
+                            FilterChip(
+                                selected = step1 == dir,
+                                onClick = { step1 = dir },
+                                label = { Text("${dir.arrow} ${dir.label}") }
+                            )
+                        }
+                    }
+                    Text("Motion Step 2 (optional combo):", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = step2 == null,
+                            onClick = { step2 = null },
+                            label = { Text("None (1-step)") }
+                        )
+                        MotionDirection.entries.forEach { dir ->
+                            FilterChip(
+                                selected = step2 == dir,
+                                onClick = { step2 = dir },
+                                label = { Text("${dir.arrow} ${dir.label}") }
+                            )
+                        }
+                    }
+                }
+
+                Text("Action When Triggered:", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CustomGestureTriggerType.entries.forEach { t ->
+                        FilterChip(
+                            selected = triggerType == t,
+                            onClick = { triggerType = t },
+                            label = { Text(t.label) }
+                        )
+                    }
+                }
+
+                if (triggerType == CustomGestureTriggerType.BUILTIN_ACTION) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            CameraGestureAction.START_VOICE_MIC,
+                            CameraGestureAction.ANSWER_YES,
+                            CameraGestureAction.ANSWER_NO,
+                            CameraGestureAction.TOGGLE_FLASHLIGHT,
+                            CameraGestureAction.BRING_APP_FORWARD,
+                            CameraGestureAction.PRIVACY_SHHH_MUTE,
+                            CameraGestureAction.BOOKMARK_TO_MEMORY,
+                            CameraGestureAction.MUTE_STOP_SPEECH
+                        ).forEach { act ->
+                            FilterChip(
+                                selected = builtinAction == act,
+                                onClick = { builtinAction = act },
+                                label = { Text(act.shortLabel) }
+                            )
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = commandText,
+                        onValueChange = { commandText = it },
+                        label = {
+                            Text(
+                                when (triggerType) {
+                                    CustomGestureTriggerType.AI_COMMAND -> "AI Command (e.g. Navigate home with OsmAnd)"
+                                    CustomGestureTriggerType.TASKER_TASK -> "Exact Tasker Task Name"
+                                    CustomGestureTriggerType.LAUNCH_APP -> "App Name (e.g. Spotify, OsmAnd)"
+                                    else -> "Command"
+                                }
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val seq = if (kind == CustomGestureKind.HAND_MOTION) {
+                        listOfNotNull(step1, step2)
+                    } else {
+                        emptyList()
+                    }
+                    val finalName = name.trim().ifEmpty {
+                        if (kind == CustomGestureKind.HAND_SYMBOL) "Custom Hand Sign" else "Custom Motion"
+                    }
+                    onSave(
+                        CustomGestureDefinition(
+                            id = "custom_${UUID.randomUUID().toString().take(8)}",
+                            name = finalName,
+                            kind = kind,
+                            enabled = true,
+                            thumb = thumb,
+                            index = index,
+                            middle = middle,
+                            ring = ring,
+                            pinky = pinky,
+                            nearNose = nearNose,
+                            motionSequence = seq,
+                            triggerType = triggerType,
+                            builtinActionName = builtinAction.name,
+                            commandText = commandText.trim()
+                        )
+                    )
+                }
+            ) {
+                Text("Save Gesture")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+private fun formatSensitivityLabel(sens: Float): String {
+    val tier = when {
+        sens <= 0.55f -> "Low"
+        sens < 0.85f -> "Gentle"
+        sens <= 1.20f -> "Balanced"
+        sens < 1.65f -> "Sensitive"
+        else -> "High"
+    }
+    return String.format(Locale.US, "%s (%.2fx)", tier, sens)
 }
 
 @Composable

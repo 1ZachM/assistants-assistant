@@ -44,7 +44,8 @@ class ToolExecutor(
     private val porterController: PorterController,
     private val installedAppsRepository: InstalledAppsRepository,
     private val memoryRepository: com.assistant.gemini.memory.MemoryRepository? = null,
-    private val osmAndFavoritesRepository: com.assistant.gemini.navigation.OsmAndFavoritesRepository? = null
+    private val osmAndFavoritesRepository: com.assistant.gemini.navigation.OsmAndFavoritesRepository? = null,
+    private val knowledgeBaseManager: com.assistant.gemini.memory.KnowledgeBaseManager? = null
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -65,6 +66,7 @@ class ToolExecutor(
             AssistantTools.TOOL_TOGGLE_FLASHLIGHT -> executeToggleFlashlight(toolCall.args)
             AssistantTools.TOOL_SAVE_MEMORY -> executeSaveMemory(toolCall.args)
             AssistantTools.TOOL_LOOKUP_MEMORY -> executeLookupMemory(toolCall.args)
+            AssistantTools.TOOL_LOOKUP_KNOWLEDGE -> executeLookupKnowledge(toolCall.args)
             AssistantTools.TOOL_RUN_CUSTOM_APP_ACTION -> executeCustomAppAction(toolCall.args)
             else -> ToolExecutionResult(
                 success = false,
@@ -72,6 +74,40 @@ class ToolExecutor(
                 payload = buildJsonObject { put("error", "Unknown tool ${toolCall.name}") }
             )
         }
+    }
+
+    private fun executeLookupKnowledge(args: JsonObject): ToolExecutionResult {
+        val kb = knowledgeBaseManager
+            ?: return ToolExecutionResult(
+                success = false,
+                spokenSummary = "Knowledge base is unavailable.",
+                payload = buildJsonObject { put("error", "KnowledgeBaseManager not configured") }
+            )
+        val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val matches = kb.searchKnowledge(query)
+        val arr = buildJsonArray {
+            matches.forEach { (file, excerpt) ->
+                add(
+                    buildJsonObject {
+                        put("file", file)
+                        put("excerpt", excerpt)
+                    }
+                )
+            }
+        }
+        return ToolExecutionResult(
+            success = true,
+            spokenSummary = if (matches.isEmpty()) {
+                "No matching notes found in your Knowledge folder."
+            } else {
+                "Found ${matches.size} relevant knowledge note(s)."
+            },
+            payload = buildJsonObject {
+                put("count", matches.size)
+                put("matches", arr)
+            },
+            feedBackToGemini = true
+        )
     }
 
     private suspend fun executeSendTelegram(args: JsonObject): ToolExecutionResult {
