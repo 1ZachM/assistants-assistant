@@ -25,4 +25,12 @@ class TaskerIntentBuilderTest {
         assertEquals("%my_var1", TaskerIntentBuilder.normalizeVariableName("%my_var1"))
         assertEquals("", TaskerIntentBuilder.normalizeVariableName("%%%"))
     }
+
+    @Test
+    fun usesOfficialTaskerRunTasksPermissionNameWithoutTrailingM() {
+        assertEquals(
+            "net.dinglisch.android.tasker.PERMISSION_RUN_TASKS",
+            TaskerIntentBuilder.PERMISSION_RUN_TASKS
+        )
+    }
 }

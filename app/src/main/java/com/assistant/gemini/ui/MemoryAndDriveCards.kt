@@ -94,11 +94,16 @@ fun AiLearningMemoryAndDriveCard(
 
     var showMemoryManagerDialog by remember { mutableStateOf(false) }
     var folderBackupsToPick by remember { mutableStateOf<List<FolderBackupEntry>?>(null) }
+    var dbSizeInfo by remember { mutableStateOf(com.assistant.gemini.sync.MemoryDbSizeInfo()) }
 
     val deviceSubfolder = remember { DriveMemorySyncManager.defaultDeviceSubfolderName() }
 
     LaunchedEffect(Unit) {
         app.memoryRepository.refreshFacts()
+    }
+
+    LaunchedEffect(facts.size, lastBackupMs, linkedFileUri, syncTreeUri, subfolderName) {
+        dbSizeInfo = app.folderMemorySyncManager.readDatabaseSizes()
     }
 
     // 1. Link a Google Drive (or Nextcloud / MEGA / OneDrive / Local) .db file ONCE -> persisted R/W URI!
@@ -280,19 +285,41 @@ fun AiLearningMemoryAndDriveCard(
                     color = if (hasTarget) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
                 )
                 if (linkedFileUri.isNotBlank()) {
+                    val linkedSizeText = dbSizeInfo.linkedFileBytes?.let {
+                        " (${com.assistant.gemini.sync.FolderMemorySyncManager.formatSizeBytes(it)})"
+                    }.orEmpty()
                     Text(
-                        text = "• Google Drive / Cloud File: ${linkedFileLabel.ifBlank { "assistant_memory_latest.db" }}",
+                        text = "• Google Drive / Cloud File: ${linkedFileLabel.ifBlank { "assistant_memory_latest.db" }}$linkedSizeText",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
                 if (syncTreeUri.isNotBlank()) {
                     val cleanSub = DriveMemorySyncManager.sanitizeSubfolderName(subfolderName)
                     val pathText = if (cleanSub.isNotEmpty()) "${syncTreeLabel.ifBlank { "Folder" }}/$cleanSub/" else "${syncTreeLabel.ifBlank { "Folder" }}/"
+                    val folderSizeText = dbSizeInfo.folderLatestBytes?.let {
+                        " (${com.assistant.gemini.sync.FolderMemorySyncManager.formatSizeBytes(it)})"
+                    }.orEmpty()
                     Text(
-                        text = "• Sync Folder: $pathText",
+                        text = "• Sync Folder: $pathText$folderSizeText",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
+                val savedSizeLabel = buildString {
+                    append("Saved Memory DB Size: ")
+                    append(com.assistant.gemini.sync.FolderMemorySyncManager.formatSizeBytes(dbSizeInfo.localDbBytes))
+                    append(" local")
+                    val remoteBytes = dbSizeInfo.linkedFileBytes ?: dbSizeInfo.folderLatestBytes
+                    if (remoteBytes != null) {
+                        append(" · ")
+                        append(com.assistant.gemini.sync.FolderMemorySyncManager.formatSizeBytes(remoteBytes))
+                        append(" synced")
+                    }
+                }
+                Text(
+                    text = savedSizeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 if (lastBackupMs > 0L) {
                     val formatted = remember(lastBackupMs) {
                         SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(lastBackupMs))

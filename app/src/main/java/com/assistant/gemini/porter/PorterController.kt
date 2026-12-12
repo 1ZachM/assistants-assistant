@@ -328,20 +328,26 @@ class PorterController(private val context: Context) {
     }
 
     suspend fun grantTaskerPermission(): PorterExecResult {
-        val cmd = "pm grant ${context.packageName} net.dinglisch.android.taskerm.PERMISSION_RUN_TASKS"
+        val perm = com.assistant.gemini.tasker.TaskerIntentBuilder.PERMISSION_RUN_TASKS
+        val cmd = "pm grant ${context.packageName} $perm"
         return execShell(cmd)
     }
 
-    fun openPorterOrSetupPage() {
+    fun openManagerApp(): Boolean {
         val pkg = _uiState.value.managerPackageName
             ?: listOf("eu.darken.porter", "moe.shizuku.privileged.api").firstOrNull { candidate ->
                 runCatching { context.packageManager.getPackageInfo(candidate, 0) }.isSuccess
             }
-        val launch = pkg?.let { context.packageManager.getLaunchIntentForPackage(it) }
-        if (launch != null) {
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { context.startActivity(launch) }
-        } else {
+        val launch = pkg?.let { context.packageManager.getLaunchIntentForPackage(it) } ?: return false
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            context.startActivity(launch)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun openPorterOrSetupPage() {
+        if (!openManagerApp()) {
             val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://porter.darken.eu/setup")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

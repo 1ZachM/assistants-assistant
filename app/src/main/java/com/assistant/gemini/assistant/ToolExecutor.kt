@@ -43,7 +43,8 @@ class ToolExecutor(
     private val taskerController: TaskerController,
     private val porterController: PorterController,
     private val installedAppsRepository: InstalledAppsRepository,
-    private val memoryRepository: com.assistant.gemini.memory.MemoryRepository? = null
+    private val memoryRepository: com.assistant.gemini.memory.MemoryRepository? = null,
+    private val osmAndFavoritesRepository: com.assistant.gemini.navigation.OsmAndFavoritesRepository? = null
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -54,6 +55,7 @@ class ToolExecutor(
         return when (toolCall.name) {
             AssistantTools.TOOL_SEND_TELEGRAM -> executeSendTelegram(toolCall.args)
             AssistantTools.TOOL_NAVIGATE_OSMAND -> executeNavigateOsmAnd(toolCall.args)
+            AssistantTools.TOOL_LIST_OSMAND_FAVORITES -> executeListOsmAndFavorites(toolCall.args)
             AssistantTools.TOOL_CONTROL_OSMAND -> executeControlOsmAnd(toolCall.args)
             AssistantTools.TOOL_OPEN_APP -> executeOpenApp(toolCall.args)
             AssistantTools.TOOL_SCREEN_ACTION -> executeScreenAction(toolCall.args)
@@ -134,6 +136,44 @@ class ToolExecutor(
                 put("message", result.message)
                 result.launchedUri?.let { put("uri", it) }
             }
+        )
+    }
+
+    private fun executeListOsmAndFavorites(args: JsonObject): ToolExecutionResult {
+        val repo = osmAndFavoritesRepository
+            ?: return ToolExecutionResult(
+                success = false,
+                spokenSummary = "OsmAnd Favorites repository is unavailable.",
+                payload = buildJsonObject { put("error", "Favorites repository not configured") }
+            )
+        val query = args["query"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val matches = if (query.isBlank()) repo.getAll() else repo.search(query)
+        val arr = buildJsonArray {
+            matches.take(50).forEach { fav ->
+                add(
+                    buildJsonObject {
+                        put("name", fav.name)
+                        put("category", fav.category)
+                        put("latitude", fav.latitude)
+                        put("longitude", fav.longitude)
+                        if (fav.address.isNotBlank()) put("address", fav.address)
+                    }
+                )
+            }
+        }
+        val summary = if (matches.isEmpty()) {
+            "No synced OsmAnd favorites found. Sync via Porter or import favorites.gpx in Settings → OsmAnd Navigation."
+        } else {
+            "Found ${matches.size} OsmAnd favorite(s): ${matches.take(6).joinToString(", ") { it.name }}."
+        }
+        return ToolExecutionResult(
+            success = true,
+            spokenSummary = summary,
+            payload = buildJsonObject {
+                put("count", matches.size)
+                put("favorites", arr)
+            },
+            feedBackToGemini = true
         )
     }
 

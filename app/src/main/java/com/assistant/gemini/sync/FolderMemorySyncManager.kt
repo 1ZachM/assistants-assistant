@@ -25,6 +25,12 @@ data class FolderBackupEntry(
     val folderLabel: String
 )
 
+data class MemoryDbSizeInfo(
+    val localDbBytes: Long = 0L,
+    val linkedFileBytes: Long? = null,
+    val folderLatestBytes: Long? = null
+)
+
 /**
  * Everyday-user zero-OAuth Memory Database sync via Android Storage Access Framework (SAF).
  *
@@ -60,6 +66,46 @@ class FolderMemorySyncManager(
         }
         else -> "No sync folder or Google Drive file linked yet."
     }
+
+    /**
+     * Reads the current on-disk size of `assistant_memory.db` AND the saved size of the
+     * linked Google Drive / cloud file and/or sync folder's `assistant_memory_latest.db`.
+     */
+    suspend fun readDatabaseSizes(): MemoryDbSizeInfo = withContext(Dispatchers.IO) {
+        val dbFile = context.getDatabasePath(MemoryDatabase.DB_NAME)
+        val localBytes = if (dbFile.exists()) dbFile.length() else 0L
+
+        val linkedBytes: Long? = preferences.memorySyncLinkedFileUri
+            .takeIf { it.isNotBlank() }
+            ?.let { resolveUriSizeBytes(Uri.parse(it)) }
+
+        val folderBytes: Long? = preferences.memorySyncTreeUri
+            .takeIf { it.isNotBlank() }
+            ?.let { treeStr ->
+                runCatching {
+                    val rootDir = DocumentFile.fromTreeUri(context, Uri.parse(treeStr)) ?: return@runCatching null
+                    val targetDir = resolveOrCreateSubfolder(rootDir, preferences.driveMemorySubfolder)
+                    val latestDoc = targetDir.findFile(DriveMemorySyncManager.LATEST_DB_NAME)
+                    val size = latestDoc?.length() ?: -1L
+                    if (size > 0L) size else null
+                }.getOrNull()
+            }
+
+        MemoryDbSizeInfo(
+            localDbBytes = localBytes,
+            linkedFileBytes = linkedBytes,
+            folderLatestBytes = folderBytes
+        )
+    }
+
+    private fun resolveUriSizeBytes(uri: Uri): Long? = runCatching {
+        val queried = context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
+        }
+        if (queried != null && queried > 0L) return@runCatching queried
+        val docLen = DocumentFile.fromSingleUri(context, uri)?.length() ?: -1L
+        if (docLen > 0L) docLen else null
+    }.getOrNull()
 
     /**
      * Backs up `assistant_memory.db` cleanly (closing Room TRUNCATE journal first) to the
@@ -203,5 +249,12 @@ class FolderMemorySyncManager(
 
     companion object {
         private const val SQLITE_MIME = "application/x-sqlite3"
+
+        fun formatSizeBytes(bytes: Long): String = when {
+            bytes <= 0L -> "0 B"
+            bytes < 1024L -> "$bytes B"
+            bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+            else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+        }
     }
 }

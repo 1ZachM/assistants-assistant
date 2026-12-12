@@ -78,4 +78,12 @@ class HelpAndV16HelpersTest {
         assertEquals("My_Tablet_01", DriveMemorySyncManager.sanitizeSubfolderName("My/Tablet:01"))
         assertEquals("", DriveMemorySyncManager.sanitizeSubfolderName("   "))
     }
+
+    @Test
+    fun formatsMemoryDatabaseSizesHumanReadably() {
+        assertEquals("0 B", com.assistant.gemini.sync.FolderMemorySyncManager.formatSizeBytes(0L))
+        assertEquals("512 B", com.assistant.gemini.sync.FolderMemorySyncManager.formatSizeBytes(512L))
+        assertEquals("24.0 KB", com.assistant.gemini.sync.FolderMemorySyncManager.formatSizeBytes(24L * 1024L))
+        assertEquals("1.50 MB", com.assistant.gemini.sync.FolderMemorySyncManager.formatSizeBytes(1536L * 1024L))
+    }
 }

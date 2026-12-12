@@ -88,6 +88,16 @@ class FastChargerMonitor(private val context: Context) {
         const val FAST_CHARGE_WATTS_THRESHOLD = 10.0f
 
         /**
+         * Determines whether the front camera gesture service is allowed to run under the
+         * user's selected [GesturePowerMode] (Fast Charging Only, Slow + Fast Charging, or Battery).
+         */
+        fun shouldAllowCamera(status: FastChargerStatus, mode: GesturePowerMode): Boolean = when (mode) {
+            GesturePowerMode.FAST_CHARGING_ONLY -> status.isFastCharging
+            GesturePowerMode.SLOW_OR_FAST_CHARGING -> status.isPluggedIn
+            GesturePowerMode.NO_CHARGING_REQUIRED -> true
+        }
+
+        /**
          * Pure evaluation function (unit-testable) determining whether the device is on a fast charger.
          *
          * Rules:

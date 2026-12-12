@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
     private val hasMicPermission = MutableStateFlow(false)
     private val hasLocationPermission = MutableStateFlow(false)
     private val hasCameraPermission = MutableStateFlow(false)
+    private val hasTaskerPermission = MutableStateFlow(false)
     private var listenAfterMicGrant = false
     private var enableWakeWordAfterMicGrant = false
     private var enableHandGestureAfterCameraGrant = false
@@ -69,6 +70,20 @@ class MainActivity : ComponentActivity() {
             app.syncHandGestureService()
         } else {
             enableHandGestureAfterCameraGrant = false
+        }
+    }
+
+    private val taskerPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasTaskerPermission.value = granted || app.taskerController.hasRunTasksPermission()
+        com.assistant.gemini.diagnostics.AppLogger.info(
+            "Tasker",
+            "Tasker PERMISSION_RUN_TASKS runtime request result: granted=${hasTaskerPermission.value}"
+        )
+        if (!hasTaskerPermission.value) {
+            // If Android didn't show a dialog for custom Tasker permission, open App Info -> Permissions -> Additional permissions
+            com.assistant.gemini.ui.openAppInfoSettings(this)
         }
     }
 
@@ -117,6 +132,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val micGranted by hasMicPermission.collectAsState()
             val locGranted by hasLocationPermission.collectAsState()
+            val taskerGranted by hasTaskerPermission.collectAsState()
             val themeSettings by app.themeSettings.collectAsState()
 
             AssistantTheme(settings = themeSettings) {
@@ -124,6 +140,7 @@ class MainActivity : ComponentActivity() {
                     app = app,
                     hasMicPermission = micGranted,
                     hasLocationPermission = locGranted,
+                    hasTaskerPermission = taskerGranted,
                     onRequestMicPermissionOnly = {
                         listenAfterMicGrant = false
                         recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -150,11 +167,22 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     },
+                    onRequestTaskerPermission = {
+                        refreshPermissionStates()
+                        if (!hasTaskerPermission.value) {
+                            taskerPermissionLauncher.launch(
+                                com.assistant.gemini.tasker.TaskerIntentBuilder.PERMISSION_RUN_TASKS
+                            )
+                        }
+                    },
                     onToggleWakeWord = { enabled ->
                         handleWakeWordToggle(enabled)
                     },
                     onToggleHandGestures = { enabled ->
                         handleHandGestureToggle(enabled)
+                    },
+                    onSelectGesturePowerMode = { mode ->
+                        handleGesturePowerModeSelection(mode)
                     },
                     onToggleFloatingBubbles = { enabled ->
                         handleFloatingBubblesToggle(enabled)
@@ -306,6 +334,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun handleGesturePowerModeSelection(mode: com.assistant.gemini.gesture.GesturePowerMode?) {
+        if (mode == null) {
+            handleHandGestureToggle(false)
+            return
+        }
+        app.preferences.gesturePowerMode = mode
+        com.assistant.gemini.gesture.HandGestureCameraService.updatePowerMode(mode)
+        handleHandGestureToggle(true)
+    }
+
     private fun handleFloatingBubblesToggle(enabled: Boolean) {
         if (!enabled) {
             app.preferences.floatingBubblesEnabled = false
@@ -343,6 +381,8 @@ class MainActivity : ComponentActivity() {
             this,
             Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
+
+        hasTaskerPermission.value = app.taskerController.hasRunTasksPermission()
 
         val fine = ContextCompat.checkSelfPermission(
             this,

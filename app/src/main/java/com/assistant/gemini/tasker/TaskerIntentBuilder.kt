@@ -11,7 +11,8 @@ data class TaskerTaskSpec(
  */
 object TaskerIntentBuilder {
     const val ACTION_TASK = "net.dinglisch.android.tasker.ACTION_TASK"
-    const val PERMISSION_RUN_TASKS = "net.dinglisch.android.taskerm.PERMISSION_RUN_TASKS"
+    const val ACTION_OPEN_PREFS = "net.dinglisch.android.tasker.ACTION_OPEN_PREFS"
+    const val PERMISSION_RUN_TASKS = "net.dinglisch.android.tasker.PERMISSION_RUN_TASKS"
     const val TASKS_CONTENT_URI = "content://net.dinglisch.android.tasker/tasks"
     const val TASKER_MARKET_PACKAGE = "net.dinglisch.android.taskerm"
     const val TASKER_DIRECT_PACKAGE = "net.dinglisch.android.tasker"

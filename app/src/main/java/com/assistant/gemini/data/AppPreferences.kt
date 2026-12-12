@@ -465,6 +465,50 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_HAND_GESTURE_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_HAND_GESTURE_ENABLED, value).apply()
 
+    var gesturePowerMode: com.assistant.gemini.gesture.GesturePowerMode
+        get() {
+            val raw = prefs.getString(
+                KEY_GESTURE_POWER_MODE,
+                com.assistant.gemini.gesture.GesturePowerMode.FAST_CHARGING_ONLY.name
+            )
+            return runCatching { com.assistant.gemini.gesture.GesturePowerMode.valueOf(raw ?: "") }
+                .getOrDefault(com.assistant.gemini.gesture.GesturePowerMode.FAST_CHARGING_ONLY)
+        }
+        set(value) = prefs.edit().putString(KEY_GESTURE_POWER_MODE, value.name).apply()
+
+    var noseTouchAction: com.assistant.gemini.gesture.CameraGestureAction
+        get() {
+            val raw = prefs.getString(
+                KEY_NOSE_TOUCH_ACTION,
+                com.assistant.gemini.gesture.CameraGestureAction.PRIVACY_SHHH_MUTE.name
+            )
+            return runCatching { com.assistant.gemini.gesture.CameraGestureAction.valueOf(raw ?: "") }
+                .getOrDefault(com.assistant.gemini.gesture.CameraGestureAction.PRIVACY_SHHH_MUTE)
+        }
+        set(value) = prefs.edit().putString(KEY_NOSE_TOUCH_ACTION, value.name).apply()
+
+    var fingersAnswerMultipleChoice: Boolean
+        get() = prefs.getBoolean(KEY_FINGERS_ANSWER_CHOICES, true)
+        set(value) = prefs.edit().putBoolean(KEY_FINGERS_ANSWER_CHOICES, value).apply()
+
+    fun getFingerGestureAction(fingerCount: Int): com.assistant.gemini.gesture.CameraGestureAction {
+        val defaultAction = defaultFingerAction(fingerCount)
+        val raw = prefs.getString("gesture_finger_action_$fingerCount", defaultAction.name)
+        return runCatching { com.assistant.gemini.gesture.CameraGestureAction.valueOf(raw ?: "") }
+            .getOrDefault(defaultAction)
+    }
+
+    fun setFingerGestureAction(
+        fingerCount: Int,
+        action: com.assistant.gemini.gesture.CameraGestureAction
+    ) {
+        prefs.edit().putString("gesture_finger_action_$fingerCount", action.name).apply()
+    }
+
+    var osmandFavoritesJson: String
+        get() = prefs.getString(KEY_OSMAND_FAVORITES_JSON, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_OSMAND_FAVORITES_JSON, value).apply()
+
     var floatingBubblesEnabled: Boolean
         get() = prefs.getBoolean(KEY_FLOATING_BUBBLES_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_FLOATING_BUBBLES_ENABLED, value).apply()
@@ -662,7 +706,21 @@ class AppPreferences(context: Context) {
         private const val KEY_WAKE_PHRASES = "wake_phrases"
         private const val KEY_TRIGGER_HAPTIC = "trigger_haptic"
         private const val KEY_HAND_GESTURE_ENABLED = "hand_gesture_enabled"
+        private const val KEY_GESTURE_POWER_MODE = "gesture_power_mode"
+        private const val KEY_NOSE_TOUCH_ACTION = "nose_touch_action"
+        private const val KEY_FINGERS_ANSWER_CHOICES = "fingers_answer_choices"
+        private const val KEY_OSMAND_FAVORITES_JSON = "osmand_favorites_json"
         private const val KEY_FLOATING_BUBBLES_ENABLED = "floating_bubbles_enabled"
+
+        fun defaultFingerAction(fingerCount: Int): com.assistant.gemini.gesture.CameraGestureAction =
+            when (fingerCount) {
+                1 -> com.assistant.gemini.gesture.CameraGestureAction.START_VOICE_MIC
+                2 -> com.assistant.gemini.gesture.CameraGestureAction.ANSWER_NO
+                3 -> com.assistant.gemini.gesture.CameraGestureAction.TOGGLE_FLASHLIGHT
+                4 -> com.assistant.gemini.gesture.CameraGestureAction.BRING_APP_FORWARD
+                5 -> com.assistant.gemini.gesture.CameraGestureAction.MUTE_STOP_SPEECH
+                else -> com.assistant.gemini.gesture.CameraGestureAction.NONE
+            }
         private const val KEY_ENABLED_FLOATING_BUBBLES = "enabled_floating_bubbles"
         private const val KEY_TASKER_ENABLED = "tasker_enabled"
         private const val KEY_PORTER_ENABLED = "porter_enabled"

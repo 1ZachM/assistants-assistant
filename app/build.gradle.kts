@@ -14,8 +14,8 @@ android {
         applicationId = "com.assistant.gemini"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.7.0"
+        versionCode = 10
+        versionName = "1.8.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -112,6 +112,10 @@ dependencies {
 
     // On-device AI: Gemini Nano (Pixel 9+ / AICore via ML Kit GenAI Prompt API)
     implementation("com.google.mlkit:genai-prompt:1.0.0")
+
+    // On-device Vision: ML Kit Face Detection (head nod/shake + nose landmark) & MediaPipe Hand Landmarker (1-5 fingers)
+    implementation("com.google.mlkit:face-detection:16.1.7")
+    implementation("com.google.mediapipe:tasks-vision:0.10.21")
 
     // On-device AI: Downloadable offline open-weight LLMs (Gemma 4 E4B/E2B, Qwen3) via LiteRT-LM
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")

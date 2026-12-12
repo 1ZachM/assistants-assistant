@@ -59,6 +59,22 @@ class TaskerController(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    /**
+     * Opens Tasker directly to Preferences → Misc (Allow External Access) when supported,
+     * falling back cleanly to launching Tasker.
+     */
+    fun openExternalAccessSettings(): Boolean {
+        val prefsIntent = Intent(TaskerIntentBuilder.ACTION_OPEN_PREFS).apply {
+            putExtra("tno", 3) // Misc tab in Tasker Preferences
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val openedPrefs = runCatching {
+            context.startActivity(prefsIntent)
+            true
+        }.getOrDefault(false)
+        return openedPrefs || openTasker()
+    }
+
     fun listTasks(): TaskerListResult {
         if (!isInstalled()) {
             return TaskerListResult(

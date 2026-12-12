@@ -13,11 +13,12 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
 
-    <!-- Tasker external task execution permission -->
-    <uses-permission android:name="net.dinglisch.android.taskerm.PERMISSION_RUN_TASKS" />
+    <!-- Tasker official external task execution permission (net.dinglisch.android.tasker, NOT taskerm!) -->
+    <uses-permission android:name="net.dinglisch.android.tasker.PERMISSION_RUN_TASKS" />
 
     <!-- Shizuku compatibility permission (used alongside Porter SDK) -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
@@ -49,9 +50,15 @@
         <package android:name="org.telegram.messenger.web" />
         <package android:name="org.thunderdog.challegram" />
 
-        <!-- Tasker packages -->
+        <!-- Tasker packages & intents -->
         <package android:name="net.dinglisch.android.taskerm" />
         <package android:name="net.dinglisch.android.tasker" />
+        <intent>
+            <action android:name="net.dinglisch.android.tasker.ACTION_TASK" />
+        </intent>
+        <intent>
+            <action android:name="net.dinglisch.android.tasker.ACTION_OPEN_PREFS" />
+        </intent>
 
         <!-- Porter & Shizuku packages -->
         <package android:name="eu.darken.porter" />
@@ -111,6 +118,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Tasker Action Plugin registration so Tasker recognizes Assistant's Assistant natively -->
+        <activity
+            android:name=".tasker.TaskerPluginConfigActivity"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_vector"
+            android:label="Assistant's Assistant Command">
+            <intent-filter>
+                <action android:name="com.twofortyfouram.locale.intent.action.EDIT_SETTING" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".accessibility.AssistantAccessibilityService"
             android:exported="false"
@@ -157,13 +175,14 @@
             android:exported="true"
             android:permission="android.permission.BIND_VOICE_INTERACTION" />
 
-        <!-- Allows Tasker or external automations to trigger voice listening or run a command -->
+        <!-- Allows Tasker (both direct broadcasts & Tasker Action Plugin) to trigger voice or run a command -->
         <receiver
             android:name=".trigger.AssistantTriggerReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="com.assistant.gemini.ACTION_TRIGGER_VOICE" />
                 <action android:name="com.assistant.gemini.ACTION_RUN_COMMAND" />
+                <action android:name="com.twofortyfouram.locale.intent.action.FIRE_SETTING" />
             </intent-filter>
         </receiver>
     </application>

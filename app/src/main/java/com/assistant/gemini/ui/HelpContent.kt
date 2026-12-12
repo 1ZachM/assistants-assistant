@@ -48,23 +48,30 @@ object HelpContent {
         ),
         HelpTopic(
             id = TOPIC_GESTURES_BUBBLES,
-            title = "Front-Camera Hand Gestures (Fast Charger) & Floating Bubbles",
+            title = "Front-Camera Gestures (Head, Nose & Fingers) & Floating Bubbles",
             category = "Triggers",
-            summary = "Control the assistant with front-camera hand motions (strictly active ONLY on a fast charger) and add/subtract movable floating control bubbles over other apps.",
+            summary = "Control the assistant with head nods (Yes), head shakes (No), 1-finger nose touch, 1–5 fingers held up, and hand waves — with Fast Charge / Slow+Fast / Battery power modes and movable floating bubbles.",
             body = """
-                • Front-Facing Camera Hand Motion Control (Fast Charger ONLY):
-                  - Automatically monitors battery wattage / USB-PD fast charging. The front camera ONLY opens while connected to a fast charger and shuts down immediately when unplugged or on slow USB!
+                • Selectable Power Modes (Top 'Gestures' Indicator & Settings):
+                  - Tap the top 'Gestures' pill on the main screen to switch anytime between Off, Fast Charging Only (default, safest), Slow + Fast Charging, or No Charging Needed (Battery).
+
+                • Built-in Head & Motion Gestures (works immediately offline):
+                  - Nod Head Up & Down → Answer AI "Yes" / Confirm pending action.
+                  - Shake Head Side to Side → Answer AI "No" / Cancel.
                   - Wave in front of camera → Start voice listening.
-                  - Swipe Up → Bring Assistant's Assistant forward.
-                  - Swipe Left / Right / Down → Mute speech or stop listening.
-                  - Toggle anytime from the top 'Gestures' status pill or the floating 'Hand' bubble!
+                  - Swipe Up → Bring Assistant's Assistant forward · Swipe Side/Down → Stop/Mute.
+
+                • 1-Finger Nose Touch ("Boop") & 1–5 Fingers Held Up:
+                  - Uses MediaPipe Hand Landmarker (~7.8 MB one-time download in Settings).
+                  - Touch Nose with 1 Finger defaults to "Shhh! Privacy Mute" (instantly silences TTS and toggles Wake Word silence), and can be reassigned to "Save to AI Memory", Flashlight, Voice Mic, or Bring Forward.
+                  - Hold up 1–5 fingers for customizable quick commands OR to answer numbered AI choices (and 1=Yes / 2=No during confirmations).
 
                 • Movable Floating Control Bubbles:
                   - Drag any enabled bubble anywhere on screen while using other apps (positions are saved automatically).
-                  - Add or subtract any combination in Settings → Hand Gestures & Floating Bubbles: Bring App Forward, Quick Voice Mic, Wake Word On/Off, Hand Gestures On/Off, Flashlight Toggle, and Mute Speech.
+                  - Add or subtract any combination in Settings: Bring App Forward, Quick Voice Mic, Wake Word On/Off, Camera Gestures On/Off, Flashlight Toggle, and Mute Speech.
             """.trimIndent(),
-            keywords = listOf("gesture", "hand", "camera", "fast charger", "floating", "bubble", "overlay", "bring forward", "background"),
-            batteryWarning = "Front camera hand-motion sensing is strictly locked to fast-charger connections so it never drains battery on the go. Floating bubbles themselves have negligible battery impact."
+            keywords = listOf("gesture", "hand", "head", "nod", "shake", "yes", "no", "nose", "finger", "fingers", "camera", "fast charger", "slow charging", "battery", "floating", "bubble", "overlay"),
+            batteryWarning = "Fast Charging Only and Slow + Fast Charging protect your battery automatically. Choosing 'No Charging Needed (Battery)' keeps the front camera active unplugged and will use noticeably more battery."
         ),
         HelpTopic(
             id = TOPIC_TRIGGERS,
@@ -195,17 +202,18 @@ object HelpContent {
             id = TOPIC_TASKER,
             title = "Tasker Automation Integration",
             category = "Integrations",
-            summary = "Let the AI discover and trigger your Tasker tasks (passing %par1/%par2), or trigger Assistant's Assistant from Tasker profiles.",
+            summary = "Let the AI discover and trigger your Tasker tasks (passing %par1/%par2), or trigger Assistant's Assistant natively from Tasker as a Plugin action or broadcast.",
             body = """
                 • Setup Requirements:
                   1. Install Tasker and open Tasker → Preferences → Misc → check 'Allow External Access'.
-                  2. Grant Assistant's Assistant the Tasker Run Tasks permission (automatically grantable via Porter, or prompted by Android).
+                  2. Tap 'Grant Tasker Perm' in Setup or Settings (requests official net.dinglisch.android.tasker.PERMISSION_RUN_TASKS, or grant instantly via Porter).
                   3. Tap 'Load Tasker Tasks' in Settings to verify your task list appears.
+                  4. In Tasker, Assistant's Assistant also appears under Plugin → Assistant's Assistant Command.
 
                 • Limitations Without Tasker:
                   If Tasker is not installed, all non-Tasker tools continue working normally; only Tasker task listing/execution is disabled.
             """.trimIndent(),
-            keywords = listOf("tasker", "automation", "tasks", "par1", "external access", "intent", "broadcast")
+            keywords = listOf("tasker", "automation", "tasks", "par1", "external access", "permission", "plugin", "intent", "broadcast")
         ),
         HelpTopic(
             id = TOPIC_TELEGRAM_ACCESSIBILITY,
@@ -224,20 +232,20 @@ object HelpContent {
         ),
         HelpTopic(
             id = TOPIC_OSMAND,
-            title = "OsmAnd+ Navigation & GPS Bias",
+            title = "OsmAnd+ Navigation, Favorites & GPS Bias",
             category = "Integrations",
-            summary = "Start or control turn-by-turn navigation in OsmAnd / OsmAnd+ using car, motorcycle, bicycle, pedestrian, hiking, or truck profiles.",
+            summary = "Start turn-by-turn navigation in OsmAnd / OsmAnd+ using your synced OsmAnd Favorites (Home, Work, Cabin, etc.), addresses, or coordinates.",
             body = """
+                • OsmAnd Favorites as Destinations:
+                  In Settings → OsmAnd Navigation, tap 'Sync from OsmAnd (Porter)' to auto-import your live OsmAnd favorites directly, OR tap 'Import favorites.gpx / .osf' (exported from OsmAnd → My Places → Favorites → Share), OR add favorites manually. Once synced, say "Navigate to Home" or "List my OsmAnd favorites" and the AI routes directly to the favorite's exact GPS coordinates!
+
                 • Supported Commands:
-                  "Navigate to [place] with OsmAnd", "Route to [address] using motorcycle profile", "Pause navigation", "Stop navigation", "Mute voice guidance".
+                  "Navigate to [favorite or place] with OsmAnd", "Route to [address] using motorcycle profile", "List my OsmAnd favorites", "Pause navigation", "Stop navigation", "Mute voice guidance".
 
                 • GPS Bias:
                   Granting optional Location permission lets Assistant's Assistant pass your current coordinates as search bias so OsmAnd finds nearby POIs accurately.
-
-                • Limitations Without OsmAnd:
-                  Install OsmAnd or OsmAnd+ from Play Store or F-Droid for turn-by-turn navigation tools to launch.
             """.trimIndent(),
-            keywords = listOf("osmand", "navigation", "gps", "profile", "motorcycle", "car", "route", "directions")
+            keywords = listOf("osmand", "favorites", "favourites", "gpx", "osf", "navigation", "gps", "profile", "motorcycle", "car", "route", "directions")
         ),
         HelpTopic(
             id = TOPIC_LIMITATIONS_DEVICES,

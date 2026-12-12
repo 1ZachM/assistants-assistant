@@ -66,18 +66,23 @@ fun SetupWizardScreen(
     app: AssistantApp,
     hasMicPermission: Boolean,
     hasLocationPermission: Boolean,
+    hasTaskerPermission: Boolean,
     onRequestMicPermission: () -> Unit,
     onRequestLocationPermission: () -> Unit,
+    onRequestTaskerPermission: () -> Unit,
     onFinish: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val totalSteps = 5
+    val totalSteps = 6
     var step by remember { mutableIntStateOf(0) }
 
     val tdAuthState by app.tdLibManager.authState.collectAsState()
     val tdError by app.tdLibManager.lastError.collectAsState()
     val isAccessibilityConnected by AssistantAccessibilityService.isConnected.collectAsState()
+    val porterState by app.porterController.uiState.collectAsState()
+    var batteryUnoptimized by remember { mutableStateOf(isBatteryOptimizationIgnored(context)) }
+    var porterAutoPrompted by remember { mutableStateOf(false) }
 
     // Reactive copies of preferences so wizard updates immediately
     var selectedProvider by remember { mutableStateOf(app.preferences.aiProvider) }
@@ -104,6 +109,15 @@ fun SetupWizardScreen(
         }
     }
     val osmandPkg = app.osmAndController.findInstalledPackage()
+
+    // Automatically trigger Porter to ask for permissions when entering Step 5 (Porter & Tasker)!
+    androidx.compose.runtime.LaunchedEffect(step, porterState.isConnected, porterState.isGranted) {
+        batteryUnoptimized = isBatteryOptimizationIgnored(context)
+        if (step == 4 && !porterAutoPrompted && porterState.isConnected && !porterState.isGranted && !porterState.isPermanentlyDenied) {
+            porterAutoPrompted = true
+            wizardNotice = app.porterController.requestPermission()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -176,15 +190,15 @@ fun SetupWizardScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 when (step) {
-                    // STEP 1: PERMISSIONS
+                    // STEP 1: PERMISSIONS & BATTERY UNOPTIMIZATION
                     0 -> {
                         Text(
-                            "1. Microphone & Optional GPS",
+                            "1. Microphone, GPS & Battery",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "Grant microphone access for Android Speech-to-Text voice commands. GPS is optional and helps OsmAnd search places near your current location.",
+                            "Grant microphone access for voice commands, optional GPS for OsmAnd, and unoptimize battery settings so Android doesn't stop background wake listening or floating bubbles.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -195,7 +209,7 @@ fun SetupWizardScreen(
                             statusText = if (hasMicPermission) "Granted" else "Needed"
                         ) {
                             Text(
-                                "Used only when you tap the mic or during automatic Yes/No voice confirmations.",
+                                "Used when you tap the mic, say your wake phrase, or during automatic Yes/No voice confirmations.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -204,6 +218,37 @@ fun SetupWizardScreen(
                                 enabled = !hasMicPermission
                             ) {
                                 Text(if (hasMicPermission) "Microphone Granted" else "Grant Microphone Permission")
+                            }
+                        }
+
+                        WizardCard(
+                            title = "Unoptimize Battery Settings (Recommended)",
+                            ready = batteryUnoptimized,
+                            statusText = if (batteryUnoptimized) "Unrestricted" else "Optimized"
+                        ) {
+                            Text(
+                                "Set battery usage to Unrestricted so Android's Doze mode does not kill background wake-word listening, camera gestures, or floating control bubbles.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        requestIgnoreBatteryOptimizations(context)
+                                        batteryUnoptimized = isBatteryOptimizationIgnored(context)
+                                    },
+                                    enabled = !batteryUnoptimized
+                                ) {
+                                    Text(if (batteryUnoptimized) "Battery Unrestricted ✓" else "Unoptimize Battery")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        batteryUnoptimized = isBatteryOptimizationIgnored(context)
+                                        if (!batteryUnoptimized) openAppInfoSettings(context)
+                                    }
+                                ) {
+                                    Text("App Info")
+                                }
                             }
                         }
 
@@ -491,10 +536,108 @@ fun SetupWizardScreen(
                         }
                     }
 
-                    // STEP 5: READY & VOICE EXAMPLES
+                    // STEP 5: PORTER / SHIZUKU & TASKER PERMISSIONS
+                    4 -> {
+                        Text(
+                            "5. Porter & Tasker Permissions",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "Grant Porter / Shizuku access for privileged device controls & live OsmAnd favorites sync, and grant Tasker permission so the AI can run your routines.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        WizardCard(
+                            title = "Porter / Shizuku Privileged Control",
+                            ready = porterState.isReady,
+                            statusText = porterState.statusLabel
+                        ) {
+                            Text(
+                                text = porterState.detailMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            app.porterController.refreshAvailability()
+                                            wizardNotice = app.porterController.requestPermission()
+                                        }
+                                    },
+                                    enabled = !porterState.isReady
+                                ) {
+                                    Text(if (porterState.isReady) "Porter Granted ✓" else "Request Porter Permission")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!app.porterController.openManagerApp()) {
+                                            wizardNotice = "Porter / Shizuku app is not installed."
+                                        }
+                                    }
+                                ) {
+                                    Text("Open Porter")
+                                }
+                            }
+                            if (!wizardNotice.isNullOrBlank()) {
+                                Text(
+                                    text = wizardNotice!!,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+
+                        val taskerInstalled = app.taskerController.isInstalled()
+                        WizardCard(
+                            title = "Tasker External Access & Run-Tasks Permission",
+                            ready = taskerInstalled && hasTaskerPermission,
+                            statusText = when {
+                                !taskerInstalled -> "Not Installed"
+                                hasTaskerPermission -> "Granted"
+                                else -> "Needs Permission"
+                            }
+                        ) {
+                            Text(
+                                text = if (!taskerInstalled) {
+                                    "Tasker is optional. Install Tasker to let the AI list and trigger your Tasker tasks."
+                                } else {
+                                    "1. Tap 'Grant Tasker Permission' so Android grants net.dinglisch.android.tasker.PERMISSION_RUN_TASKS.\n" +
+                                        "2. Tap 'Open Tasker External Access' and enable Misc → Allow External Access."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (taskerInstalled) {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = onRequestTaskerPermission,
+                                        enabled = !hasTaskerPermission
+                                    ) {
+                                        Text(if (hasTaskerPermission) "Tasker Granted ✓" else "Grant Tasker Permission")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { app.taskerController.openExternalAccessSettings() }
+                                    ) {
+                                        Text("Tasker External Access")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // STEP 6: READY & VOICE EXAMPLES
                     else -> {
                         Text(
-                            "5. Ready to Roll!",
+                            "6. Ready to Roll!",
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -504,14 +647,14 @@ fun SetupWizardScreen(
                                 modifier = Modifier.padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                val porterState by app.porterController.uiState.collectAsState()
                                 Text("Prerequisite Checklist", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 ChecklistRow("Microphone Permission", hasMicPermission)
-                                ChecklistRow("AI Key (${selectedProvider.label})", aiKeyReady)
+                                ChecklistRow("Battery Unrestricted", batteryUnoptimized)
+                                ChecklistRow("AI Brain (${selectedProvider.label})", aiKeyReady)
                                 ChecklistRow("Telegram TDLib", tdAuthState is TdAuthUiState.Ready)
                                 ChecklistRow("Accessibility (UI + Button Triggers)", isAccessibilityConnected)
                                 ChecklistRow("OsmAnd Installed", osmandPkg != null)
-                                ChecklistRow("Tasker Detected", app.taskerController.isInstalled())
+                                ChecklistRow("Tasker Permission", app.taskerController.isInstalled() && hasTaskerPermission)
                                 ChecklistRow("Porter / Shizuku Ready", porterState.isReady)
                             }
                         }
@@ -521,12 +664,12 @@ fun SetupWizardScreen(
                                 modifier = Modifier.padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("Triggers & Voice Examples", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Triggers, Gestures & Voice Examples", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "• Triggers (Settings → Triggers):\n  Double-tap Volume Up (or customize button), or enable hands-free wake phrase (e.g. \"okay Friday\").\n\n" +
-                                        "• Telegram (asks first by default):\n  \"Text Mander with Telegram: Heading home. Do you need anything sweetheart?\"\n  \"Text Mander on Telegram immediately: I'm outside.\"\n\n" +
+                                    "• Triggers & Camera Gestures:\n  Double-tap Volume Up, wake phrase (\"okay Friday\"), nod head for Yes, shake head for No, touch nose with 1 finger for Shhh/Mute, or hold up 1–5 fingers.\n\n" +
+                                        "• Telegram (asks first by default):\n  \"Text Mander with Telegram: Heading home. Do you need anything sweetheart?\"\n\n" +
                                         "• Tasker & Porter:\n  \"List my Tasker tasks\" / \"Run my Bedtime routine in Tasker\"\n  \"Turn off Wi-Fi using Porter\" / \"Force stop Spotify via Porter\"\n\n" +
-                                        "• OsmAnd Navigation:\n  \"Navigate to Golden Gate Bridge with OsmAnd\"",
+                                        "• OsmAnd Navigation & Favorites:\n  \"Navigate to Home with OsmAnd\" / \"List my OsmAnd favorites\"",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -637,5 +780,36 @@ fun openAccessibilitySettings(context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+    }
+}
+
+fun isBatteryOptimizationIgnored(context: Context): Boolean = runCatching {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+    pm.isIgnoringBatteryOptimizations(context.packageName)
+}.getOrDefault(false)
+
+@android.annotation.SuppressLint("BatteryLife")
+fun requestIgnoreBatteryOptimizations(context: Context) {
+    val launchedDirect = runCatching {
+        val intent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    }.getOrDefault(false)
+    if (!launchedDirect) {
+        val openedList = runCatching {
+            val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!openedList) {
+            openAppInfoSettings(context)
+        }
     }
 }

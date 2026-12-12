@@ -35,6 +35,32 @@ class AssistantTriggerReceiver : BroadcastReceiver() {
                     source = "external_broadcast"
                 )
             }
+
+            com.assistant.gemini.tasker.TaskerPluginConfigActivity.ACTION_FIRE_SETTING -> {
+                val bundle = intent.getBundleExtra(
+                    com.assistant.gemini.tasker.TaskerPluginConfigActivity.EXTRA_BUNDLE
+                )
+                val mode = bundle?.getString(
+                    com.assistant.gemini.tasker.TaskerPluginConfigActivity.KEY_MODE
+                ) ?: com.assistant.gemini.tasker.TaskerPluginConfigActivity.MODE_VOICE
+                val cmd = bundle?.getString(
+                    com.assistant.gemini.tasker.TaskerPluginConfigActivity.KEY_COMMAND
+                ).orEmpty().trim()
+                if (mode == com.assistant.gemini.tasker.TaskerPluginConfigActivity.MODE_COMMAND && cmd.isNotEmpty()) {
+                    TriggerCoordinator.fireDirectCommand(
+                        context = context.applicationContext,
+                        preferences = prefs,
+                        command = cmd,
+                        source = "tasker_plugin"
+                    )
+                } else {
+                    TriggerCoordinator.fireVoiceTrigger(
+                        context = context.applicationContext,
+                        preferences = prefs,
+                        source = "tasker_plugin"
+                    )
+                }
+            }
         }
     }
 }

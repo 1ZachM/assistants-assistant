@@ -11,7 +11,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.ImageFormat
+import android.graphics.Matrix
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
@@ -27,8 +29,19 @@ import androidx.core.content.ContextCompat
 import com.assistant.gemini.AssistantApp
 import com.assistant.gemini.MainActivity
 import com.assistant.gemini.R
+import com.assistant.gemini.assistant.ChatRole
 import com.assistant.gemini.diagnostics.AppLogger
 import com.assistant.gemini.trigger.TriggerCoordinator
+import com.assistant.gemini.trigger.WakeWordForegroundService
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetector
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.face.FaceLandmark
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,27 +49,46 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class HandGestureUiState(
     val isServiceEnabled: Boolean = false,
     val isCameraActive: Boolean = false,
+    val powerMode: GesturePowerMode = GesturePowerMode.FAST_CHARGING_ONLY,
     val fastChargerStatus: FastChargerStatus = FastChargerStatus(),
     val statusMessage: String = "Off",
-    val lastGestureLabel: String = ""
+    val lastGestureLabel: String = "",
+    val handLandmarkerActive: Boolean = false
 )
 
 /**
- * Front-facing Camera2 hand-motion control service.
+ * Front-facing Camera2 Vision Gesture Service supporting:
+ * - **Head Nod Up/Down** → Answer AI "Yes" (ML Kit Face Detection, bundled offline)
+ * - **Head Shake Side-to-Side** → Answer AI "No" (ML Kit Face Detection, bundled offline)
+ * - **1-Finger Nose Touch ("Boop")** → Configurable action (default: Shhh! Privacy Mute / Stop AI)
+ * - **1–5 Fingers Held Up** → Configurable commands or numbered answers (MediaPipe Hand Landmarker)
+ * - **Wave & Directional Swipes** → Optical-flow hand motion control
  *
- * Strictly gated by [FastChargerMonitor]: the front camera ONLY opens while connected to a
- * fast charger, and shuts down immediately the instant the fast charger is unplugged.
+ * Respects user-selected [GesturePowerMode]: Fast Charging Only, Slow + Fast Charging, or No Charging Needed.
  */
 class HandGestureCameraService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var chargerMonitor: FastChargerMonitor
-    private val classifier = HandMotionClassifier()
+
+    private val motionClassifier = HandMotionClassifier()
+    private val headClassifier = FaceHeadGestureClassifier()
+    private val fingerClassifier = FingerCountAndNoseClassifier()
+
+    private var faceDetector: FaceDetector? = null
+    private var handLandmarker: HandLandmarker? = null
+    private var sensorOrientationDeg: Int = 270
+    @Volatile private var latestNoseAnchor: NoseFaceAnchor? = null
+    @Volatile private var latestNoseTimestampMs: Long = 0L
+    private val faceInferenceBusy = AtomicBoolean(false)
 
     private var cameraThread: HandlerThread? = null
     private var cameraHandler: Handler? = null
@@ -64,6 +96,7 @@ class HandGestureCameraService : Service() {
     private var captureSession: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
     private var lastFrameAnalyzedMs = 0L
+    private var torchToggleState = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -71,6 +104,47 @@ class HandGestureCameraService : Service() {
         super.onCreate()
         ensureNotificationChannel()
         chargerMonitor = FastChargerMonitor(applicationContext)
+        initFaceDetector()
+        initHandLandmarkerIfInstalled()
+    }
+
+    private fun initFaceDetector() {
+        runCatching {
+            val opts = FaceDetectorOptions.Builder()
+                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+                .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
+                .setMinFaceSize(0.18f)
+                .build()
+            faceDetector = FaceDetection.getClient(opts)
+        }.onFailure { err ->
+            AppLogger.warn("HandGesture", "ML Kit FaceDetector init failed: ${err.message}")
+        }
+    }
+
+    private fun initHandLandmarkerIfInstalled() {
+        if (handLandmarker != null) return
+        val app = application as? AssistantApp ?: return
+        val modelFile: File = app.handLandmarkerModelManager.modelFile()
+        if (!app.handLandmarkerModelManager.isInstalled()) return
+        runCatching {
+            val baseOptions = BaseOptions.builder()
+                .setModelAssetPath(modelFile.absolutePath)
+                .build()
+            val options = HandLandmarker.HandLandmarkerOptions.builder()
+                .setBaseOptions(baseOptions)
+                .setRunningMode(RunningMode.IMAGE)
+                .setNumHands(1)
+                .setMinHandDetectionConfidence(0.55f)
+                .setMinHandPresenceConfidence(0.55f)
+                .setMinTrackingConfidence(0.5f)
+                .build()
+            handLandmarker = HandLandmarker.createFromOptions(applicationContext, options)
+            _state.value = _state.value.copy(handLandmarkerActive = true)
+            AppLogger.info("HandGesture", "MediaPipe HandLandmarker ready for 1–5 finger & nose-touch detection.")
+        }.onFailure { err ->
+            AppLogger.warn("HandGesture", "MediaPipe HandLandmarker init skipped: ${err.message}")
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -80,20 +154,25 @@ class HandGestureCameraService : Service() {
             return START_NOT_STICKY
         }
 
+        val app = application as? AssistantApp
+        val initialMode = app?.preferences?.gesturePowerMode ?: GesturePowerMode.FAST_CHARGING_ONLY
+        _powerMode.value = initialMode
+
         val hasCamera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
         if (!hasCamera) {
             _state.value = HandGestureUiState(
                 isServiceEnabled = false,
                 isCameraActive = false,
+                powerMode = initialMode,
                 statusMessage = "Camera permission required"
             )
-            AppLogger.warn("HandGesture", "Cannot start hand gesture service without CAMERA permission.")
+            AppLogger.warn("HandGesture", "Cannot start camera gesture service without CAMERA permission.")
             stopSelf()
             return START_NOT_STICKY
         }
 
-        val notification = buildNotification("Monitoring fast charger...")
+        val notification = buildNotification("Starting camera gestures (${initialMode.shortLabel})...")
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -109,6 +188,7 @@ class HandGestureCameraService : Service() {
             _state.value = HandGestureUiState(
                 isServiceEnabled = false,
                 isCameraActive = false,
+                powerMode = initialMode,
                 statusMessage = "Open app to activate camera gestures"
             )
             stopSelf()
@@ -118,41 +198,69 @@ class HandGestureCameraService : Service() {
         startCameraThread()
         chargerMonitor.start()
 
-        serviceScope.launch {
-            chargerMonitor.status.collect { chg ->
-                if (chg.isFastCharging) {
-                    if (cameraDevice == null) {
-                        openFrontCamera()
-                    }
-                    updateNotification("Camera gestures active (${chg.statusLabel})")
-                    _state.value = _state.value.copy(
-                        isServiceEnabled = true,
-                        isCameraActive = true,
-                        fastChargerStatus = chg,
-                        statusMessage = "Active · ${chg.statusLabel}"
-                    )
-                } else {
-                    if (cameraDevice != null) {
-                        closeFrontCamera()
-                    }
-                    updateNotification("Paused — connect fast charger for camera gestures")
-                    _state.value = _state.value.copy(
-                        isServiceEnabled = true,
-                        isCameraActive = false,
-                        fastChargerStatus = chg,
-                        statusMessage = "Waiting for fast charger (${chg.statusLabel})"
-                    )
+        // Silently download the lightweight 7.8 MB hand landmark model once if not yet installed
+        if (app != null && !app.handLandmarkerModelManager.isInstalled()) {
+            serviceScope.launch(Dispatchers.IO) {
+                val res = app.handLandmarkerModelManager.ensureDownloaded()
+                if (res.isSuccess) {
+                    initHandLandmarkerIfInstalled()
                 }
             }
+        } else {
+            initHandLandmarkerIfInstalled()
         }
 
-        AppLogger.info("HandGesture", "HandGestureCameraService started (fast-charger gated).")
+        serviceScope.launch {
+            combine(chargerMonitor.status, _powerMode) { chg, mode -> chg to mode }
+                .collect { (chg, mode) ->
+                    val allowed = FastChargerMonitor.shouldAllowCamera(chg, mode)
+                    if (allowed) {
+                        if (cameraDevice == null) {
+                            openFrontCamera()
+                        }
+                        val note = "Camera gestures active (${mode.shortLabel} · ${chg.statusLabel})"
+                        updateNotification(note)
+                        _state.value = _state.value.copy(
+                            isServiceEnabled = true,
+                            isCameraActive = true,
+                            powerMode = mode,
+                            fastChargerStatus = chg,
+                            handLandmarkerActive = handLandmarker != null,
+                            statusMessage = "Active · ${mode.shortLabel}"
+                        )
+                    } else {
+                        if (cameraDevice != null) {
+                            closeFrontCamera()
+                        }
+                        val waitText = when (mode) {
+                            GesturePowerMode.FAST_CHARGING_ONLY -> "Waiting for fast charger"
+                            GesturePowerMode.SLOW_OR_FAST_CHARGING -> "Waiting for charger"
+                            GesturePowerMode.NO_CHARGING_REQUIRED -> "Starting"
+                        }
+                        updateNotification("Paused — $waitText")
+                        _state.value = _state.value.copy(
+                            isServiceEnabled = true,
+                            isCameraActive = false,
+                            powerMode = mode,
+                            fastChargerStatus = chg,
+                            handLandmarkerActive = handLandmarker != null,
+                            statusMessage = "$waitText (${chg.statusLabel})"
+                        )
+                    }
+                }
+        }
+
+        AppLogger.info("HandGesture", "HandGestureCameraService started (mode=${initialMode.name}).")
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         closeFrontCamera()
         stopCameraThread()
+        runCatching { faceDetector?.close() }
+        faceDetector = null
+        runCatching { handLandmarker?.close() }
+        handLandmarker = null
         if (::chargerMonitor.isInitialized) {
             chargerMonitor.stop()
         }
@@ -160,6 +268,7 @@ class HandGestureCameraService : Service() {
         _state.value = HandGestureUiState(
             isServiceEnabled = false,
             isCameraActive = false,
+            powerMode = _powerMode.value,
             statusMessage = "Off"
         )
         AppLogger.info("HandGesture", "HandGestureCameraService stopped.")
@@ -198,13 +307,21 @@ class HandGestureCameraService : Service() {
             return
         }
 
-        classifier.reset()
-        val reader = ImageReader.newInstance(160, 120, ImageFormat.YUV_420_888, 2).apply {
+        sensorOrientationDeg = runCatching {
+            cm.getCameraCharacteristics(frontCameraId)
+                .get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 270
+        }.getOrDefault(270)
+
+        motionClassifier.reset()
+        headClassifier.reset()
+        fingerClassifier.reset()
+
+        val reader = ImageReader.newInstance(320, 240, ImageFormat.YUV_420_888, 2).apply {
             setOnImageAvailableListener({ r ->
                 val image = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
                 try {
                     val now = System.currentTimeMillis()
-                    if (now - lastFrameAnalyzedMs >= 110L) {
+                    if (now - lastFrameAnalyzedMs >= 135L) {
                         lastFrameAnalyzedMs = now
                         analyzeImage(image, now)
                     }
@@ -274,118 +391,386 @@ class HandGestureCameraService : Service() {
         cameraDevice = null
         runCatching { imageReader?.close() }
         imageReader = null
-        classifier.reset()
+        motionClassifier.reset()
+        headClassifier.reset()
+        fingerClassifier.reset()
     }
 
     private fun analyzeImage(image: Image, timestampMs: Long) {
-        val yPlane = image.planes.firstOrNull() ?: return
-        val buffer = yPlane.buffer
-        val rowStride = yPlane.rowStride
-        val pixelStride = yPlane.pixelStride
-        val srcW = image.width
-        val srcH = image.height
+        // 1. Lightweight optical-flow downsampled grid for Wave & Swipes
         val gridW = 40
         val gridH = 30
-        val grid = ByteArray(gridW * gridH)
-
-        for (gy in 0 until gridH) {
-            val sy = (gy * srcH) / gridH
-            val rowBase = sy * rowStride
-            for (gx in 0 until gridW) {
-                val sx = (gx * srcW) / gridW
-                val idx = rowBase + sx * pixelStride
-                if (idx in 0 until buffer.limit()) {
-                    grid[gy * gridW + gx] = buffer.get(idx)
-                }
+        val grid = downsampleLuma(image, gridW, gridH)
+        if (grid != null) {
+            val motionGesture = motionClassifier.processFrame(grid, gridW, gridH, timestampMs)
+            if (motionGesture != null) {
+                onGestureDetected(motionGesture)
             }
         }
 
-        val gesture = classifier.processFrame(grid, gridW, gridH, timestampMs) ?: return
-        onGestureDetected(gesture)
+        // 2. Build upright RGB Bitmap for ML Kit Face Detection & MediaPipe Hand Landmarker
+        val bitmap = yuvToUprightBitmap(image, sensorOrientationDeg) ?: return
+        try {
+            // 2a. ML Kit Face Detection (Head Nod = Yes, Head Shake = No, Nose Landmark)
+            val detector = faceDetector
+            if (detector != null && faceInferenceBusy.compareAndSet(false, true)) {
+                val bmpCopy = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                val inputImg = InputImage.fromBitmap(bmpCopy, 0)
+                val bw = bmpCopy.width.toFloat().coerceAtLeast(1f)
+                val bh = bmpCopy.height.toFloat().coerceAtLeast(1f)
+                detector.process(inputImg)
+                    .addOnSuccessListener { faces ->
+                        val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+                        if (face != null) {
+                            val nosePt = face.getLandmark(FaceLandmark.NOSE_BASE)?.position
+                            if (nosePt != null) {
+                                latestNoseAnchor = NoseFaceAnchor(
+                                    nose = NormalizedPoint(nosePt.x / bw, nosePt.y / bh),
+                                    faceWidthNorm = face.boundingBox.width().toFloat() / bw
+                                )
+                                latestNoseTimestampMs = timestampMs
+                            }
+                            val headGesture = headClassifier.processPose(
+                                yawDeg = face.headEulerAngleY,
+                                pitchDeg = face.headEulerAngleX,
+                                timestampMs = timestampMs
+                            )
+                            if (headGesture != null) {
+                                onGestureDetected(headGesture)
+                            }
+                        }
+                    }
+                    .addOnCompleteListener {
+                        bmpCopy.recycle()
+                        faceInferenceBusy.set(false)
+                    }
+            }
+
+            // 2b. MediaPipe Hand Landmarker (1–5 fingers held up + 1-finger nose touch!)
+            val hl = handLandmarker
+            if (hl != null) {
+                runCatching {
+                    val mpImage = BitmapImageBuilder(bitmap).build()
+                    val result = hl.detect(mpImage)
+                    val firstHand = result.landmarks().firstOrNull()
+                    if (firstHand != null && firstHand.size >= 21) {
+                        val points = firstHand.map { lm -> NormalizedPoint(lm.x(), lm.y()) }
+                        val freshNose = if (timestampMs - latestNoseTimestampMs <= 1200L) {
+                            latestNoseAnchor
+                        } else {
+                            null
+                        }
+                        val handGesture = fingerClassifier.processLandmarks(points, freshNose, timestampMs)
+                        if (handGesture != null) {
+                            onGestureDetected(handGesture)
+                        }
+                    } else {
+                        fingerClassifier.reset()
+                    }
+                }
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun downsampleLuma(image: Image, targetW: Int, targetH: Int): ByteArray? {
+        val plane = image.planes.firstOrNull() ?: return null
+        val buffer = plane.buffer
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
+        val srcW = image.width
+        val srcH = image.height
+        if (srcW <= 0 || srcH <= 0) return null
+
+        val grid = ByteArray(targetW * targetH)
+        for (gy in 0 until targetH) {
+            val sy = (gy * srcH) / targetH
+            val rowBase = sy * rowStride
+            for (gx in 0 until targetW) {
+                val sx = (gx * srcW) / targetW
+                val idx = rowBase + sx * pixelStride
+                if (idx in 0 until buffer.limit()) {
+                    grid[gy * targetW + gx] = buffer.get(idx)
+                }
+            }
+        }
+        return grid
+    }
+
+    /**
+     * Converts a `YUV_420_888` frame into a lightweight upright RGB [Bitmap] (downsampled 2x to
+     * ~160x120 for super-fast ~8ms inference on ML Kit & MediaPipe!).
+     */
+    private fun yuvToUprightBitmap(image: Image, sensorOrientation: Int): Bitmap? {
+        if (image.planes.size < 3) return null
+        val srcW = image.width
+        val srcH = image.height
+        val step = 2
+        val outW = srcW / step
+        val outH = srcH / step
+        if (outW <= 0 || outH <= 0) return null
+
+        val yPlane = image.planes[0]
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
+        val yBuf = yPlane.buffer
+        val uBuf = uPlane.buffer
+        val vBuf = vPlane.buffer
+        val yRowStride = yPlane.rowStride
+        val yPixStride = yPlane.pixelStride
+        val uvRowStride = uPlane.rowStride
+        val uvPixStride = uPlane.pixelStride
+
+        val pixels = IntArray(outW * outH)
+        for (oy in 0 until outH) {
+            val sy = oy * step
+            val yRow = sy * yRowStride
+            val uvRow = (sy / 2) * uvRowStride
+            for (ox in 0 until outW) {
+                val sx = ox * step
+                val yIdx = yRow + sx * yPixStride
+                val uvIdx = uvRow + (sx / 2) * uvPixStride
+                val y = (if (yIdx < yBuf.limit()) yBuf.get(yIdx).toInt() and 0xFF else 0)
+                val u = (if (uvIdx < uBuf.limit()) (uBuf.get(uvIdx).toInt() and 0xFF) - 128 else 0)
+                val v = (if (uvIdx < vBuf.limit()) (vBuf.get(uvIdx).toInt() and 0xFF) - 128 else 0)
+
+                val r = (y + 1.370705f * v).toInt().coerceIn(0, 255)
+                val g = (y - 0.337633f * u - 0.698001f * v).toInt().coerceIn(0, 255)
+                val b = (y + 1.732446f * u).toInt().coerceIn(0, 255)
+                pixels[oy * outW + ox] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+
+        val rawBmp = Bitmap.createBitmap(pixels, outW, outH, Bitmap.Config.ARGB_8888)
+        if (sensorOrientation == 0) return rawBmp
+
+        val matrix = Matrix().apply {
+            postRotate(sensorOrientation.toFloat())
+            // Mirror horizontally to match front-facing selfie view
+            postScale(-1f, 1f)
+        }
+        val rotated = Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, matrix, false)
+        rawBmp.recycle()
+        return rotated
     }
 
     private fun onGestureDetected(gesture: HandGestureType) {
         val app = application as? AssistantApp ?: return
-        AppLogger.info("HandGesture", "Detected front-camera gesture: ${gesture.label}")
+        AppLogger.info("HandGesture", "Detected camera gesture: ${gesture.label}")
         _state.value = _state.value.copy(lastGestureLabel = gesture.label)
 
-        when (gesture) {
-            HandGestureType.WAVE_TRIGGER -> {
+        serviceScope.launch {
+            when (gesture) {
+                HandGestureType.HEAD_NOD_YES -> executeCameraAction(app, CameraGestureAction.ANSWER_YES, fingerCount = null)
+                HandGestureType.HEAD_SHAKE_NO -> executeCameraAction(app, CameraGestureAction.ANSWER_NO, fingerCount = null)
+                HandGestureType.NOSE_TOUCH_BOOP -> executeCameraAction(app, app.preferences.noseTouchAction, fingerCount = null)
+
+                HandGestureType.FINGERS_1,
+                HandGestureType.FINGERS_2,
+                HandGestureType.FINGERS_3,
+                HandGestureType.FINGERS_4,
+                HandGestureType.FINGERS_5 -> {
+                    val count = when (gesture) {
+                        HandGestureType.FINGERS_1 -> 1
+                        HandGestureType.FINGERS_2 -> 2
+                        HandGestureType.FINGERS_3 -> 3
+                        HandGestureType.FINGERS_4 -> 4
+                        else -> 5
+                    }
+                    // Context-smart priority:
+                    // 1) If Yes/No confirmation is pending: 1 finger = Yes, 2 fingers = No!
+                    if (app.orchestrator.pendingAction.value != null && (count == 1 || count == 2)) {
+                        val confirmAction = if (count == 1) CameraGestureAction.ANSWER_YES else CameraGestureAction.ANSWER_NO
+                        executeCameraAction(app, confirmAction, fingerCount = count)
+                        return@launch
+                    }
+                    // 2) If AI just asked a numbered multiple-choice question & option enabled -> reply with the number!
+                    if (app.preferences.fingersAnswerMultipleChoice && looksLikeNumberedPrompt(app)) {
+                        executeCameraAction(app, CameraGestureAction.SEND_NUMBER_CHOICE, fingerCount = count)
+                        return@launch
+                    }
+                    // 3) Otherwise execute the user's configured action for this finger count!
+                    val configured = app.preferences.getFingerGestureAction(count)
+                    executeCameraAction(app, configured, fingerCount = count)
+                }
+
+                HandGestureType.WAVE_TRIGGER -> executeCameraAction(app, CameraGestureAction.START_VOICE_MIC, fingerCount = null)
+                HandGestureType.SWIPE_UP -> executeCameraAction(app, CameraGestureAction.BRING_APP_FORWARD, fingerCount = null)
+                HandGestureType.SWIPE_DOWN,
+                HandGestureType.SWIPE_LEFT,
+                HandGestureType.SWIPE_RIGHT -> executeCameraAction(app, CameraGestureAction.MUTE_STOP_SPEECH, fingerCount = null)
+            }
+        }
+    }
+
+    private fun looksLikeNumberedPrompt(app: AssistantApp): Boolean {
+        val lastAssistant = app.orchestrator.entries.value
+            .lastOrNull { it.role == ChatRole.ASSISTANT }
+            ?.text
+            .orEmpty()
+        return lastAssistant.contains("1.") && lastAssistant.contains("2.") ||
+            lastAssistant.contains("1)") && lastAssistant.contains("2)") ||
+            lastAssistant.contains("option 1", ignoreCase = true)
+    }
+
+    private suspend fun executeCameraAction(
+        app: AssistantApp,
+        action: CameraGestureAction,
+        fingerCount: Int?
+    ) {
+        when (action) {
+            CameraGestureAction.NONE -> Unit
+
+            CameraGestureAction.ANSWER_YES -> {
                 app.ttsManager.stop()
+                if (app.orchestrator.pendingAction.value != null) {
+                    app.orchestrator.confirmPendingAction()
+                } else {
+                    app.orchestrator.handleUserInput("yes")
+                }
+            }
+
+            CameraGestureAction.ANSWER_NO -> {
+                app.ttsManager.stop()
+                if (app.orchestrator.pendingAction.value != null) {
+                    app.orchestrator.cancelPendingAction()
+                } else {
+                    app.speechManager.cancel()
+                    app.orchestrator.handleUserInput("no")
+                }
+            }
+
+            CameraGestureAction.START_VOICE_MIC -> {
                 TriggerCoordinator.fireVoiceTrigger(
-                    context = this,
+                    context = applicationContext,
                     preferences = app.preferences,
-                    source = "hand_gesture:wave"
+                    source = "camera_gesture"
                 )
             }
 
-            HandGestureType.SWIPE_UP -> {
-                val openIntent = Intent(this, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                }
-                runCatching { startActivity(openIntent) }
-            }
-
-            HandGestureType.SWIPE_DOWN,
-            HandGestureType.SWIPE_LEFT,
-            HandGestureType.SWIPE_RIGHT -> {
+            CameraGestureAction.PRIVACY_SHHH_MUTE -> {
+                // "Shhh!" 1-Finger Nose Touch: instantly silence AI + toggle Wake Word privacy mute!
                 app.ttsManager.stop()
                 app.speechManager.cancel()
+                val newWake = !app.preferences.wakeWordEnabled
+                app.preferences.wakeWordEnabled = newWake
+                app.syncWakeWordService()
+                val label = if (newWake) "Shhh off — Wake listening resumed" else "Shhh — Privacy Mute ON (Wake paused)"
+                _state.value = _state.value.copy(lastGestureLabel = label)
+                AppLogger.info("HandGesture", label)
             }
+
+            CameraGestureAction.BOOKMARK_TO_MEMORY -> {
+                app.orchestrator.bookmarkLatestExchangeToMemory()
+            }
+
+            CameraGestureAction.TOGGLE_FLASHLIGHT -> {
+                toggleFlashlight()
+            }
+
+            CameraGestureAction.BRING_APP_FORWARD -> {
+                val launch = Intent(applicationContext, MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    )
+                }
+                runCatching { startActivity(launch) }
+            }
+
+            CameraGestureAction.MUTE_STOP_SPEECH -> {
+                app.ttsManager.stop()
+                app.speechManager.cancel()
+                WakeWordForegroundService.resumeAfterActiveSession()
+            }
+
+            CameraGestureAction.SEND_NUMBER_CHOICE -> {
+                val num = fingerCount ?: 1
+                app.ttsManager.stop()
+                app.orchestrator.handleUserInput(num.toString())
+            }
+        }
+    }
+
+    private fun toggleFlashlight() {
+        runCatching {
+            val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val backFlashId = cm.cameraIdList.firstOrNull { id ->
+                val chars = cm.getCameraCharacteristics(id)
+                chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK &&
+                    chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return
+            torchToggleState = !torchToggleState
+            cm.setTorchMode(backFlashId, torchToggleState)
+        }.onFailure { err ->
+            AppLogger.warn("HandGesture", "Flashlight gesture toggle failed: ${err.message}")
         }
     }
 
     private fun ensureNotificationChannel() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-            val ch = NotificationChannel(
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java)
+            val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Hand Motion Camera Control",
+                "Front-Camera Gesture Control",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Uses the front camera for hand motion control ONLY while connected to a fast charger."
+                description = "Runs head nod/shake, nose touch, and 1–5 finger gestures based on your power mode."
+                setShowBadge(false)
             }
-            nm.createNotificationChannel(ch)
+            nm.createNotificationChannel(channel)
         }
     }
 
     private fun buildNotification(text: String): Notification {
-        val openPending = PendingIntent.getActivity(
+        val openIntent = PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val stopPending = PendingIntent.getService(
+        val stopIntent = PendingIntent.getService(
             this,
             1,
             Intent(this, HandGestureCameraService::class.java).apply { action = ACTION_STOP },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_mic)
-            .setContentTitle("Hand Motion Control (Fast Charge Only)")
+            .setSmallIcon(R.drawable.ic_launcher_vector)
+            .setContentTitle("Assistant's Assistant — Camera Gestures")
             .setContentText(text)
             .setOngoing(true)
-            .setContentIntent(openPending)
-            .addAction(R.drawable.ic_stop, "Turn Off", stopPending)
+            .setSilent(true)
+            .setContentIntent(openIntent)
+            .addAction(0, "Turn Off", stopIntent)
             .build()
     }
 
     private fun updateNotification(text: String) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        runCatching { nm.notify(NOTIFICATION_ID, buildNotification(text)) }
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.notify(NOTIFICATION_ID, buildNotification(text))
+        }
     }
 
     companion object {
-        private const val CHANNEL_ID = "hand_gesture_channel"
-        private const val NOTIFICATION_ID = 4103
-        const val ACTION_STOP = "com.assistant.gemini.ACTION_STOP_HAND_GESTURES"
+        private const val CHANNEL_ID = "hand_gesture_camera_channel"
+        private const val NOTIFICATION_ID = 4208
+        private const val ACTION_STOP = "com.assistant.gemini.action.STOP_HAND_GESTURES"
+
+        private val _powerMode = MutableStateFlow(GesturePowerMode.FAST_CHARGING_ONLY)
 
         private val _state = MutableStateFlow(HandGestureUiState())
         val state: StateFlow<HandGestureUiState> = _state.asStateFlow()
+
+        fun updatePowerMode(mode: GesturePowerMode) {
+            _powerMode.value = mode
+            _state.value = _state.value.copy(powerMode = mode)
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, HandGestureCameraService::class.java)
@@ -397,12 +782,12 @@ class HandGestureCameraService : Service() {
         }
 
         fun stop(context: Context) {
-            _state.value = HandGestureUiState(
+            _state.value = _state.value.copy(
                 isServiceEnabled = false,
                 isCameraActive = false,
                 statusMessage = "Off"
             )
-            context.stopService(Intent(context, HandGestureCameraService::class.java))
+            runCatching { context.stopService(Intent(context, HandGestureCameraService::class.java)) }
         }
     }
 }

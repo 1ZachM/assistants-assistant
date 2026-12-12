@@ -15,7 +15,10 @@ data class OsmAndResult(
     val launchedUri: String? = null
 )
 
-class OsmAndController(private val context: Context) {
+class OsmAndController(
+    private val context: Context,
+    private val favoritesRepository: OsmAndFavoritesRepository? = null
+) {
 
     companion object {
         val OSMAND_PACKAGES = listOf(
@@ -53,11 +56,22 @@ class OsmAndController(private val context: Context) {
             )
 
         val normalizedProfile = OsmAndUriBuilder.normalizeProfile(profile)
-        val primaryUriString = if (latitude != null && longitude != null) {
+
+        // Automatically resolve saved OsmAnd Favorites to exact GPS coordinates!
+        val matchedFavorite = if (latitude == null || longitude == null) {
+            favoritesRepository?.findBestMatch(destination)
+        } else {
+            null
+        }
+        val effectiveLat = latitude ?: matchedFavorite?.latitude
+        val effectiveLon = longitude ?: matchedFavorite?.longitude
+        val effectiveName = matchedFavorite?.name ?: destination
+
+        val primaryUriString = if (effectiveLat != null && effectiveLon != null) {
             OsmAndUriBuilder.buildNavigateCoordinatesUri(
-                destLat = latitude,
-                destLon = longitude,
-                destName = destination,
+                destLat = effectiveLat,
+                destLon = effectiveLon,
+                destName = effectiveName,
                 profile = normalizedProfile,
                 force = true
             )
@@ -74,19 +88,20 @@ class OsmAndController(private val context: Context) {
         }
 
         if (launchIntent(primaryUriString, installedPkg)) {
+            val favNote = if (matchedFavorite != null) " (OsmAnd Favorite)" else ""
             return OsmAndResult(
                 success = true,
-                message = "Starting OsmAnd ($normalizedProfile) navigation to $destination.",
+                message = "Starting OsmAnd ($normalizedProfile) navigation to $effectiveName$favNote.",
                 launchedUri = primaryUriString
             )
         }
 
         // Fallback to standard geo: URI explicitly targeted to OsmAnd
-        val fallbackUriString = OsmAndUriBuilder.buildGeoFallbackUri(destination, latitude, longitude)
+        val fallbackUriString = OsmAndUriBuilder.buildGeoFallbackUri(effectiveName, effectiveLat, effectiveLon)
         if (launchIntent(fallbackUriString, installedPkg)) {
             return OsmAndResult(
                 success = true,
-                message = "Opened $destination in OsmAnd.",
+                message = "Opened $effectiveName in OsmAnd.",
                 launchedUri = fallbackUriString
             )
         }

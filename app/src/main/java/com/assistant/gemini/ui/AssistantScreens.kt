@@ -121,13 +121,16 @@ fun AssistantRootScreen(
     app: AssistantApp,
     hasMicPermission: Boolean,
     hasLocationPermission: Boolean,
+    hasTaskerPermission: Boolean,
     onRequestMicPermissionOnly: () -> Unit,
     onRequestMicAndListen: () -> Unit,
     onStopListening: () -> Unit,
     onHandleTurnOutcome: (TurnOutcome) -> Unit,
     onRequestLocationPermission: () -> Unit,
+    onRequestTaskerPermission: () -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onToggleHandGestures: (Boolean) -> Unit,
+    onSelectGesturePowerMode: (com.assistant.gemini.gesture.GesturePowerMode?) -> Unit,
     onToggleFloatingBubbles: (Boolean) -> Unit
 ) {
     var showSetupWizard by remember { mutableStateOf(!app.preferences.onboardingCompleted) }
@@ -163,8 +166,10 @@ fun AssistantRootScreen(
             app = app,
             hasMicPermission = hasMicPermission,
             hasLocationPermission = hasLocationPermission,
+            hasTaskerPermission = hasTaskerPermission,
             onRequestMicPermission = onRequestMicPermissionOnly,
             onRequestLocationPermission = onRequestLocationPermission,
+            onRequestTaskerPermission = onRequestTaskerPermission,
             onFinish = {
                 app.preferences.onboardingCompleted = true
                 showSetupWizard = false
@@ -296,7 +301,7 @@ fun AssistantRootScreen(
                     onOpenSettingsSection = openSettingsSection,
                     onOpenHelpTopic = openHelpTopic,
                     onToggleWakeWord = onToggleWakeWord,
-                    onToggleHandGestures = onToggleHandGestures,
+                    onSelectGesturePowerMode = onSelectGesturePowerMode,
                     onToggleFloatingBubbles = onToggleFloatingBubbles,
                     onMicClick = {
                         if (speechState.isListening) {
@@ -328,6 +333,7 @@ fun AssistantRootScreen(
                 2 -> SettingsTab(
                     app = app,
                     hasLocationPermission = hasLocationPermission,
+                    hasTaskerPermission = hasTaskerPermission,
                     tdAuthState = tdAuthState,
                     isAccessibilityConnected = isAccessibilityConnected,
                     wakeWordRunning = wakeWordRunning,
@@ -336,8 +342,10 @@ fun AssistantRootScreen(
                     onConsumedScrollTarget = { pendingSettingsSection = SettingsScrollSection.NONE },
                     onOpenSetupWizard = { showSetupWizard = true },
                     onRequestLocationPermission = onRequestLocationPermission,
+                    onRequestTaskerPermission = onRequestTaskerPermission,
                     onToggleWakeWord = onToggleWakeWord,
                     onToggleHandGestures = onToggleHandGestures,
+                    onSelectGesturePowerMode = onSelectGesturePowerMode,
                     onToggleFloatingBubbles = onToggleFloatingBubbles,
                     onOpenHelpTopic = openHelpTopic,
                     onOpenAbout = { showAboutOverlay = true }
@@ -371,7 +379,7 @@ private fun AssistantHomeTab(
     onOpenSettingsSection: (SettingsScrollSection) -> Unit,
     onOpenHelpTopic: (String) -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
-    onToggleHandGestures: (Boolean) -> Unit,
+    onSelectGesturePowerMode: (com.assistant.gemini.gesture.GesturePowerMode?) -> Unit,
     onToggleFloatingBubbles: (Boolean) -> Unit,
     onMicClick: () -> Unit,
     onSendTypedCommand: (String) -> Unit,
@@ -384,6 +392,7 @@ private fun AssistantHomeTab(
     var convEnabled by remember { mutableStateOf(app.preferences.conversationModeEnabled) }
     var convTimeoutSec by remember { mutableIntStateOf(app.preferences.conversationFollowUpTimeoutSec) }
     var showTimingPicker by remember { mutableStateOf(false) }
+    var showGestureModeMenu by remember { mutableStateOf(false) }
     val nanoState by app.geminiNanoClient.uiState.collectAsState()
     val installedOfflineModels by app.offlineModelManager.installedModels.collectAsState()
 
@@ -426,16 +435,60 @@ private fun AssistantHomeTab(
                     ok = wakeWordRunning
                 )
             }
-            Box(modifier = Modifier.clickable { onToggleHandGestures(!handGestureState.isServiceEnabled) }) {
+            Box(modifier = Modifier.clickable { showGestureModeMenu = true }) {
+                val activeMode = if (handGestureState.isServiceEnabled) {
+                    handGestureState.powerMode
+                } else {
+                    app.preferences.gesturePowerMode
+                }
                 val gestureLabel = when {
-                    handGestureState.isCameraActive -> "Gestures: On"
-                    handGestureState.isServiceEnabled -> "Gestures: FastChg"
-                    else -> "Gestures: Off"
+                    !handGestureState.isServiceEnabled -> "Gestures: Off"
+                    handGestureState.isCameraActive -> "Gestures: ${activeMode.shortLabel} ✓"
+                    else -> "Gestures: ${activeMode.shortLabel} (Wait)"
                 }
                 StatusPill(
                     label = gestureLabel,
                     ok = handGestureState.isCameraActive
                 )
+                androidx.compose.material3.DropdownMenu(
+                    expanded = showGestureModeMenu,
+                    onDismissRequest = { showGestureModeMenu = false }
+                ) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (!handGestureState.isServiceEnabled) "● Gestures Off" else "Gestures Off",
+                                fontWeight = if (!handGestureState.isServiceEnabled) FontWeight.Bold else FontWeight.Normal
+                            )
+                        },
+                        onClick = {
+                            showGestureModeMenu = false
+                            onSelectGesturePowerMode(null)
+                        }
+                    )
+                    com.assistant.gemini.gesture.GesturePowerMode.entries.forEach { mode ->
+                        val isCurrent = handGestureState.isServiceEnabled && activeMode == mode
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isCurrent) "● ${mode.label}" else mode.label,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            onClick = {
+                                showGestureModeMenu = false
+                                onSelectGesturePowerMode(mode)
+                            }
+                        )
+                    }
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Configure Gestures in Settings →") },
+                        onClick = {
+                            showGestureModeMenu = false
+                            onOpenSettingsSection(SettingsScrollSection.GESTURES_BUBBLES)
+                        }
+                    )
+                }
             }
             Box(modifier = Modifier.clickable { onToggleFloatingBubbles(!bubblesRunning) }) {
                 StatusPill(
@@ -464,7 +517,7 @@ private fun AssistantHomeTab(
             Box(modifier = Modifier.clickable { onOpenSettingsSection(SettingsScrollSection.TASKER) }) {
                 StatusPill(
                     label = "Tasker",
-                    ok = app.preferences.taskerEnabled && app.taskerController.isInstalled()
+                    ok = app.preferences.taskerEnabled && app.taskerController.isInstalled() && app.taskerController.hasRunTasksPermission()
                 )
             }
             Box(modifier = Modifier.clickable { onOpenSettingsSection(SettingsScrollSection.PORTER) }) {
@@ -842,6 +895,7 @@ private fun StatusPill(label: String, ok: Boolean) {
 private fun SettingsTab(
     app: AssistantApp,
     hasLocationPermission: Boolean,
+    hasTaskerPermission: Boolean,
     tdAuthState: TdAuthUiState,
     isAccessibilityConnected: Boolean,
     wakeWordRunning: Boolean,
@@ -850,8 +904,10 @@ private fun SettingsTab(
     onConsumedScrollTarget: () -> Unit,
     onOpenSetupWizard: () -> Unit,
     onRequestLocationPermission: () -> Unit,
+    onRequestTaskerPermission: () -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
     onToggleHandGestures: (Boolean) -> Unit,
+    onSelectGesturePowerMode: (com.assistant.gemini.gesture.GesturePowerMode?) -> Unit,
     onToggleFloatingBubbles: (Boolean) -> Unit,
     onOpenHelpTopic: (String) -> Unit,
     onOpenAbout: () -> Unit
@@ -862,6 +918,23 @@ private fun SettingsTab(
     val sectionOffsets = remember { mutableMapOf<SettingsScrollSection, Int>() }
     val tdError by app.tdLibManager.lastError.collectAsState()
     val wakeStatus by WakeWordForegroundService.lastStatus.collectAsState()
+    val osmandFavorites by app.osmAndFavoritesRepository.favorites.collectAsState()
+    var osmandFavNotice by remember { mutableStateOf<String?>(null) }
+    var isSyncingOsmAndFavs by remember { mutableStateOf(false) }
+    var showAddOsmAndFavDialog by remember { mutableStateOf(false) }
+
+    val importOsmAndFavLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                isSyncingOsmAndFavs = true
+                val res = app.osmAndFavoritesRepository.importFromUri(uri, mergeWithExisting = true)
+                osmandFavNotice = res.getOrElse { it.message ?: "OsmAnd favorites import failed." }
+                isSyncingOsmAndFavs = false
+            }
+        }
+    }
 
     LaunchedEffect(scrollTarget) {
         if (scrollTarget != SettingsScrollSection.NONE) {
@@ -1162,10 +1235,40 @@ private fun SettingsTab(
                         }
                     )
                 }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.background)
+
+                var batteryUnoptimized by remember { mutableStateOf(isBatteryOptimizationIgnored(context)) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Background Battery Optimization", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = if (batteryUnoptimized) {
+                                "Unrestricted ✓ — Android will keep Wake Word, Gestures & Bubbles alive."
+                            } else {
+                                "Currently optimized — unoptimize so Android doesn't kill wake listening in background."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            requestIgnoreBatteryOptimizations(context)
+                            batteryUnoptimized = isBatteryOptimizationIgnored(context)
+                        }
+                    ) {
+                        Text(if (batteryUnoptimized) "Unrestricted ✓" else "Unoptimize")
+                    }
+                }
             }
         }
 
-        // 2B. Front-Camera Hand Motion Control (Fast Charger Only) & Movable Floating Bubbles
+        // 2B. Front-Camera Gestures (Head Nod/Shake, Nose Touch, 1-5 Fingers) & Movable Floating Bubbles
         Box(
             modifier = Modifier.onGloballyPositioned {
                 sectionOffsets[SettingsScrollSection.GESTURES_BUBBLES] = it.positionInParent().y.toInt()
@@ -1174,6 +1277,7 @@ private fun SettingsTab(
             HandGesturesAndFloatingBubblesCard(
                 app = app,
                 onToggleHandGestures = onToggleHandGestures,
+                onSelectGesturePowerMode = onSelectGesturePowerMode,
                 onToggleFloatingBubbles = onToggleFloatingBubbles,
                 onOpenHelpTopic = onOpenHelpTopic
             )
@@ -1439,8 +1543,19 @@ private fun SettingsTab(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (taskerInstalled && !taskerPermGranted && porterState.isReady) {
+                    val effectiveTaskerGranted = hasTaskerPermission || taskerPermGranted
+                    if (taskerInstalled && !effectiveTaskerGranted) {
                         Button(
+                            onClick = {
+                                onRequestTaskerPermission()
+                                taskerPermGranted = app.taskerController.hasRunTasksPermission()
+                            }
+                        ) {
+                            Text("Grant Tasker Perm")
+                        }
+                    }
+                    if (taskerInstalled && !effectiveTaskerGranted && porterState.isReady) {
+                        OutlinedButton(
                             onClick = {
                                 scope.launch {
                                     val res = app.porterController.grantTaskerPermission()
@@ -1453,7 +1568,7 @@ private fun SettingsTab(
                                 }
                             }
                         ) {
-                            Text("Grant Perm (Porter)")
+                            Text("Grant via Porter")
                         }
                     }
                     Button(
@@ -1468,9 +1583,9 @@ private fun SettingsTab(
                     }
                     OutlinedButton(
                         enabled = taskerInstalled,
-                        onClick = { app.taskerController.openTasker() }
+                        onClick = { app.taskerController.openExternalAccessSettings() }
                     ) {
-                        Text("Open Tasker")
+                        Text("External Access Prefs")
                     }
                 }
 
@@ -1844,7 +1959,170 @@ private fun SettingsTab(
                         Text(if (hasLocationPermission) "GPS Bias Granted ✓" else "Grant GPS Bias")
                     }
                 }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.background)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "OsmAnd Favorites (${osmandFavorites.size} synced)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    StatusPill(
+                        label = if (osmandFavorites.isNotEmpty()) "${osmandFavorites.size} Ready" else "Not Synced",
+                        ok = osmandFavorites.isNotEmpty()
+                    )
+                }
+                Text(
+                    text = "Sync your OsmAnd Favorites so you can say \"Navigate to Home\" or any saved favorite name and route directly to its exact GPS coordinates!",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (porterState.isReady) {
+                        Button(
+                            enabled = !isSyncingOsmAndFavs,
+                            onClick = {
+                                scope.launch {
+                                    isSyncingOsmAndFavs = true
+                                    val res = app.osmAndFavoritesRepository.syncViaPorter(
+                                        porterController = app.porterController,
+                                        osmandPackage = osmandPkg
+                                    )
+                                    osmandFavNotice = res.getOrElse { it.message ?: "Porter sync failed." }
+                                    isSyncingOsmAndFavs = false
+                                }
+                            }
+                        ) {
+                            Text(if (isSyncingOsmAndFavs) "Syncing..." else "Sync from OsmAnd (Porter)")
+                        }
+                    }
+                    OutlinedButton(
+                        enabled = !isSyncingOsmAndFavs,
+                        onClick = { importOsmAndFavLauncher.launch(arrayOf("*/*")) }
+                    ) {
+                        Text("Import favorites.gpx / .osf")
+                    }
+                    OutlinedButton(onClick = { showAddOsmAndFavDialog = true }) {
+                        Text("+ Add Favorite")
+                    }
+                }
+                if (!osmandFavNotice.isNullOrBlank()) {
+                    Text(
+                        text = osmandFavNotice!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (osmandFavorites.isNotEmpty()) {
+                    Text(
+                        text = "Synced Favorites (tap to navigate):",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        osmandFavorites.take(30).forEach { fav ->
+                            AssistChip(
+                                onClick = {
+                                    val res = app.osmAndController.navigateTo(
+                                        destination = fav.name,
+                                        profile = selectedProfile,
+                                        latitude = fav.latitude,
+                                        longitude = fav.longitude
+                                    )
+                                    osmandFavNotice = res.message
+                                },
+                                label = {
+                                    Text(
+                                        if (fav.category.isNotBlank()) "${fav.name} (${fav.category})" else fav.name
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
             }
+        }
+
+        if (showAddOsmAndFavDialog) {
+            var favName by remember { mutableStateOf("") }
+            var favLat by remember { mutableStateOf("") }
+            var favLon by remember { mutableStateOf("") }
+            var favCat by remember { mutableStateOf("") }
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showAddOsmAndFavDialog = false },
+                title = { Text("Add OsmAnd Favorite") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = favName,
+                            onValueChange = { favName = it },
+                            label = { Text("Favorite Name (e.g. Home, Cabin)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = favLat,
+                            onValueChange = { favLat = it },
+                            label = { Text("Latitude (e.g. 45.5152)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = favLon,
+                            onValueChange = { favLon = it },
+                            label = { Text("Longitude (e.g. -122.6784)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = favCat,
+                            onValueChange = { favCat = it },
+                            label = { Text("Category (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val lat = favLat.trim().toDoubleOrNull()
+                            val lon = favLon.trim().toDoubleOrNull()
+                            if (favName.isNotBlank() && lat != null && lon != null) {
+                                app.osmAndFavoritesRepository.addOrUpdate(
+                                    com.assistant.gemini.navigation.OsmAndFavorite(
+                                        name = favName.trim(),
+                                        latitude = lat,
+                                        longitude = lon,
+                                        category = favCat.trim()
+                                    )
+                                )
+                                osmandFavNotice = "Saved OsmAnd favorite '${favName.trim()}'."
+                                showAddOsmAndFavDialog = false
+                            } else {
+                                osmandFavNotice = "Enter a name and valid numeric latitude & longitude."
+                            }
+                        }
+                    ) {
+                        Text("Save")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showAddOsmAndFavDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
         }
 
         // 8. Voice, TTS & Conversation Timing Preferences

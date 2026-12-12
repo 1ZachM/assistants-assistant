@@ -64,6 +64,10 @@ data class SettingsBackupPayload(
     val wakePhrasesRaw: String = AppPreferences.DEFAULT_WAKE_PHRASES,
     val triggerHapticFeedback: Boolean = true,
     val handGestureEnabled: Boolean = false,
+    val gesturePowerMode: String = com.assistant.gemini.gesture.GesturePowerMode.FAST_CHARGING_ONLY.name,
+    val noseTouchAction: String = com.assistant.gemini.gesture.CameraGestureAction.PRIVACY_SHHH_MUTE.name,
+    val fingersAnswerMultipleChoice: Boolean = true,
+    val osmandFavoritesJson: String = "",
     val floatingBubblesEnabled: Boolean = false,
     val enabledFloatingBubbles: Set<String> = AppPreferences.DEFAULT_FLOATING_BUBBLES,
     val taskerEnabled: Boolean = true,
@@ -157,6 +161,10 @@ class SettingsBackupManager(
             wakePhrasesRaw = preferences.wakePhrasesRaw,
             triggerHapticFeedback = preferences.triggerHapticFeedback,
             handGestureEnabled = preferences.handGestureEnabled,
+            gesturePowerMode = preferences.gesturePowerMode.name,
+            noseTouchAction = preferences.noseTouchAction.name,
+            fingersAnswerMultipleChoice = preferences.fingersAnswerMultipleChoice,
+            osmandFavoritesJson = preferences.osmandFavoritesJson,
             floatingBubblesEnabled = preferences.floatingBubblesEnabled,
             enabledFloatingBubbles = preferences.enabledFloatingBubbles,
             taskerEnabled = preferences.taskerEnabled,
@@ -241,6 +249,16 @@ class SettingsBackupManager(
         preferences.wakePhrasesRaw = p.wakePhrasesRaw
         preferences.triggerHapticFeedback = p.triggerHapticFeedback
         preferences.handGestureEnabled = p.handGestureEnabled
+        runCatching { com.assistant.gemini.gesture.GesturePowerMode.valueOf(p.gesturePowerMode) }.getOrNull()?.let {
+            preferences.gesturePowerMode = it
+        }
+        runCatching { com.assistant.gemini.gesture.CameraGestureAction.valueOf(p.noseTouchAction) }.getOrNull()?.let {
+            preferences.noseTouchAction = it
+        }
+        preferences.fingersAnswerMultipleChoice = p.fingersAnswerMultipleChoice
+        if (p.osmandFavoritesJson.isNotBlank()) {
+            preferences.osmandFavoritesJson = p.osmandFavoritesJson
+        }
         preferences.floatingBubblesEnabled = p.floatingBubblesEnabled
         preferences.enabledFloatingBubbles = p.enabledFloatingBubbles
         preferences.taskerEnabled = p.taskerEnabled

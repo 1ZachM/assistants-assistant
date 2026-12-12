@@ -25,6 +25,7 @@ object AssistantTools {
 
     const val TOOL_SEND_TELEGRAM = "send_telegram_message"
     const val TOOL_NAVIGATE_OSMAND = "navigate_osmand"
+    const val TOOL_LIST_OSMAND_FAVORITES = "list_osmand_favorites"
     const val TOOL_CONTROL_OSMAND = "control_osmand"
     const val TOOL_OPEN_APP = "open_app"
     const val TOOL_SCREEN_ACTION = "screen_action"
@@ -68,12 +69,12 @@ object AssistantTools {
         ),
         ToolDeclarationSpec(
             name = TOOL_NAVIGATE_OSMAND,
-            description = "Start turn-by-turn navigation to a destination address, place name, POI, or coordinates using OsmAnd.",
+            description = "Start turn-by-turn navigation to an OsmAnd Favorite name, destination address, place name, POI, or coordinates using OsmAnd.",
             params = listOf(
                 ToolParamSpec(
                     name = "destination",
                     type = "string",
-                    description = "Destination address, landmark, city, or place name.",
+                    description = "OsmAnd Favorite name (e.g. 'Home', 'Work', 'Cabin'), destination address, landmark, city, or place name.",
                     required = true
                 ),
                 ToolParamSpec(
@@ -95,6 +96,17 @@ object AssistantTools {
                     name = "longitude",
                     type = "number",
                     description = "Optional destination longitude if coordinates were given."
+                )
+            )
+        ),
+        ToolDeclarationSpec(
+            name = TOOL_LIST_OSMAND_FAVORITES,
+            description = "Search or list the user's synced OsmAnd Favorites (with exact GPS coordinates & categories) so you can navigate directly to saved favorites.",
+            params = listOf(
+                ToolParamSpec(
+                    name = "query",
+                    type = "string",
+                    description = "Optional name or category filter (leave empty to list all synced OsmAnd favorites)."
                 )
             )
         ),
@@ -324,10 +336,24 @@ object AssistantTools {
         enabledApps: List<AppInteractionConfig> = emptyList(),
         taskerAvailable: Boolean = false,
         porterAvailable: Boolean = false,
-        learnedMemoriesBlock: String = ""
+        learnedMemoriesBlock: String = "",
+        osmandFavorites: List<com.assistant.gemini.navigation.OsmAndFavorite> = emptyList()
     ): String {
         val memoryPrefix = if (learnedMemoriesBlock.isNotBlank()) {
             "$learnedMemoriesBlock\n\n"
+        } else {
+            ""
+        }
+
+        val favoritesSection = if (osmandFavorites.isNotEmpty()) {
+            buildString {
+                appendLine()
+                appendLine("Synced OsmAnd Favorites (pass exact favorite name or lat/lon to `$TOOL_NAVIGATE_OSMAND`):")
+                osmandFavorites.take(40).forEach { fav ->
+                    val cat = if (fav.category.isNotBlank()) " [${fav.category}]" else ""
+                    appendLine("- ${fav.name}$cat (${String.format(java.util.Locale.US, "%.5f, %.5f", fav.latitude, fav.longitude)})")
+                }
+            }
         } else {
             ""
         }
@@ -368,8 +394,9 @@ object AssistantTools {
                - Set `send_immediately` to `false` BY DEFAULT.
                - ONLY set `send_immediately` to `true` if the user explicitly asks to send immediately, send right away, send without asking, or skip confirmation.
                - Leave `method` as "auto" unless the user specifically asks for "tdlib" or "accessibility"/"telegram app".
-            2. OsmAnd navigation (`$TOOL_NAVIGATE_OSMAND` and `$TOOL_CONTROL_OSMAND`):
-               - Whenever the user asks to navigate, drive, walk, bike, or get directions to a place/address, call `$TOOL_NAVIGATE_OSMAND`.
+            2. OsmAnd navigation (`$TOOL_NAVIGATE_OSMAND`, `$TOOL_LIST_OSMAND_FAVORITES`, and `$TOOL_CONTROL_OSMAND`):
+               - Whenever the user asks to navigate, drive, walk, bike, or get directions to a place, address, or OsmAnd Favorite (e.g. "Home", "Work", "Cabin"), call `$TOOL_NAVIGATE_OSMAND`. If it matches a synced OsmAnd Favorite below, pass the favorite's exact `destination` name (and/or `latitude`/`longitude`) for instant exact routing!
+               - Use `$TOOL_LIST_OSMAND_FAVORITES` if the user asks what OsmAnd favorites they have or wants to find a favorite by name/category.
                - Default profile is "$defaultOsmAndProfile" unless the user specifies car/driving, bicycle/cycling, pedestrian/walking, hiking, motorcycle, truck, or boat.
                - For stop/pause/resume/mute/unmute navigation requests, call `$TOOL_CONTROL_OSMAND`.
             3. Flashlight (`$TOOL_TOGGLE_FLASHLIGHT`):
@@ -386,7 +413,7 @@ object AssistantTools {
                - When the user asks you to remember a preference, contact alias, routing rule, or personal fact, call `$TOOL_SAVE_MEMORY`.
                - When the user asks what you remember about something, call `$TOOL_LOOKUP_MEMORY`.
             8. If a required field is missing (for example, the user says "text Mander on Telegram" without a message body), ask a brief clarifying question instead of calling the tool.
-        """.trimIndent() + appsSection
+        """.trimIndent() + favoritesSection + appsSection
     }
 
     /**

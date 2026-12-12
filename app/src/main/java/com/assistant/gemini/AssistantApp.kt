@@ -45,6 +45,8 @@ class AssistantApp : Application() {
         private set
     lateinit var telegramRouter: TelegramRouter
         private set
+    lateinit var osmAndFavoritesRepository: com.assistant.gemini.navigation.OsmAndFavoritesRepository
+        private set
     lateinit var osmAndController: OsmAndController
         private set
     lateinit var taskerController: TaskerController
@@ -60,6 +62,8 @@ class AssistantApp : Application() {
     lateinit var settingsBackupManager: SettingsBackupManager
         private set
     lateinit var fastChargerMonitor: com.assistant.gemini.gesture.FastChargerMonitor
+        private set
+    lateinit var handLandmarkerModelManager: com.assistant.gemini.gesture.HandLandmarkerModelManager
         private set
     lateinit var geminiClient: GeminiClient
         private set
@@ -97,13 +101,15 @@ class AssistantApp : Application() {
         tdLibManager = TdLibTelegramManager(this)
         telegramAutomator = TelegramAccessibilityAutomator(this)
         telegramRouter = TelegramRouter(preferences, tdLibManager, telegramAutomator)
-        osmAndController = OsmAndController(this)
+        osmAndFavoritesRepository = com.assistant.gemini.navigation.OsmAndFavoritesRepository(this, preferences)
+        osmAndController = OsmAndController(this, osmAndFavoritesRepository)
         taskerController = TaskerController(this)
         porterController = PorterController(this)
         installedAppsRepository = InstalledAppsRepository(this, preferences)
         memoryRepository = MemoryRepository(this, preferences)
         folderMemorySyncManager = com.assistant.gemini.sync.FolderMemorySyncManager(this, preferences, memoryRepository)
         fastChargerMonitor = com.assistant.gemini.gesture.FastChargerMonitor(this).also { it.start() }
+        handLandmarkerModelManager = com.assistant.gemini.gesture.HandLandmarkerModelManager(this)
         settingsBackupManager = SettingsBackupManager(
             context = this,
             preferences = preferences,
@@ -138,7 +144,8 @@ class AssistantApp : Application() {
             taskerController = taskerController,
             porterController = porterController,
             installedAppsRepository = installedAppsRepository,
-            memoryRepository = memoryRepository
+            memoryRepository = memoryRepository,
+            osmAndFavoritesRepository = osmAndFavoritesRepository
         )
         orchestrator = AssistantOrchestrator(
             preferences = preferences,
@@ -148,7 +155,8 @@ class AssistantApp : Application() {
             taskerController = taskerController,
             porterController = porterController,
             installedAppsRepository = installedAppsRepository,
-            memoryRepository = memoryRepository
+            memoryRepository = memoryRepository,
+            osmAndFavoritesRepository = osmAndFavoritesRepository
         )
         updateChecker = UpdateChecker()
 
@@ -185,6 +193,7 @@ class AssistantApp : Application() {
     }
 
     fun syncHandGestureService() {
+        com.assistant.gemini.gesture.HandGestureCameraService.updatePowerMode(preferences.gesturePowerMode)
         val hasCamera = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.CAMERA

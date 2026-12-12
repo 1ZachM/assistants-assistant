@@ -2,14 +2,6 @@ package com.assistant.gemini.gesture
 
 import kotlin.math.abs
 
-enum class HandGestureType(val label: String) {
-    WAVE_TRIGGER("Wave (Listen)"),
-    SWIPE_UP("Swipe Up (Bring Forward)"),
-    SWIPE_DOWN("Swipe Down (Stop)"),
-    SWIPE_LEFT("Swipe Left (Mute/Cancel)"),
-    SWIPE_RIGHT("Swipe Right (Mute/Cancel)")
-}
-
 /**
  * Pure, dependency-free optical-difference + motion-centroid hand gesture classifier operating on
  * downsampled front-camera grayscale (luma Y-plane) grids (e.g., 40x30 at ~8-10 fps).

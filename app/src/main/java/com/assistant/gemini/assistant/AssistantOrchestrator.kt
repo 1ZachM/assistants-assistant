@@ -45,7 +45,8 @@ class AssistantOrchestrator(
     private val taskerController: TaskerController,
     private val porterController: PorterController,
     private val installedAppsRepository: InstalledAppsRepository,
-    private val memoryRepository: com.assistant.gemini.memory.MemoryRepository? = null
+    private val memoryRepository: com.assistant.gemini.memory.MemoryRepository? = null,
+    private val osmAndFavoritesRepository: com.assistant.gemini.navigation.OsmAndFavoritesRepository? = null
 ) {
     private val conversationHistory = mutableListOf<AiTurn>()
     private val backgroundMemoryScope = kotlinx.coroutines.CoroutineScope(
@@ -131,6 +132,28 @@ class AssistantOrchestrator(
         speakIfEnabled(msg)
     }
 
+    suspend fun bookmarkLatestExchangeToMemory(): String {
+        val repo = memoryRepository ?: return "Memory database unavailable."
+        val lastUser = _entries.value.lastOrNull { it.role == ChatRole.USER }?.text
+        val lastAssistant = _entries.value.lastOrNull { it.role == ChatRole.ASSISTANT }?.text
+        val factText = when {
+            !lastUser.isNullOrBlank() && !lastAssistant.isNullOrBlank() ->
+                "Bookmarked: User asked \"${lastUser.take(100)}\" → \"${lastAssistant.take(120)}\""
+            !lastUser.isNullOrBlank() -> "Bookmarked note: ${lastUser.take(160)}"
+            else -> return "No recent conversation to save to memory yet."
+        }
+        repo.upsertFact(
+            category = com.assistant.gemini.memory.MemoryCategory.GENERAL_FACT,
+            factText = factText,
+            sourceContext = "nose_touch_gesture",
+            confidence = 1.0f
+        )
+        val msg = "Saved to AI memory."
+        appendEntry(ChatEntry(role = ChatRole.TOOL, text = factText, badge = "Saved Memory"))
+        speakIfEnabled(msg)
+        return msg
+    }
+
     fun clearHistory() {
         conversationHistory.clear()
         _pendingAction.value = null
@@ -149,7 +172,8 @@ class AssistantOrchestrator(
             enabledApps = preferences.getEnabledAppConfigs(),
             taskerAvailable = preferences.taskerEnabled && taskerController.isInstalled(),
             porterAvailable = preferences.porterEnabled && porterController.uiState.value.isReady,
-            learnedMemoriesBlock = learnedBlock
+            learnedMemoriesBlock = learnedBlock,
+            osmandFavorites = osmAndFavoritesRepository?.getAll().orEmpty()
         )
     }
 
