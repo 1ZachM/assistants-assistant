@@ -34,6 +34,7 @@ object AssistantTools {
     const val TOOL_TOGGLE_FLASHLIGHT = "toggle_flashlight"
     const val TOOL_SAVE_MEMORY = "save_user_preference"
     const val TOOL_LOOKUP_MEMORY = "lookup_user_memory"
+    const val TOOL_RUN_CUSTOM_APP_ACTION = "run_custom_app_action"
 
     val ALL_DECLARATIONS: List<ToolDeclarationSpec> = listOf(
         ToolDeclarationSpec(
@@ -292,6 +293,29 @@ object AssistantTools {
                     description = "Optional keyword to search memories, or empty string to list recent learned memories."
                 )
             )
+        ),
+        ToolDeclarationSpec(
+            name = TOOL_RUN_CUSTOM_APP_ACTION,
+            description = "Execute a user-configured direct integration action (deep link, intent, or broadcast) for an enabled app from the Apps tab.",
+            params = listOf(
+                ToolParamSpec(
+                    name = "app_name",
+                    type = "string",
+                    description = "Display name, alias, or package name of the enabled app.",
+                    required = true
+                ),
+                ToolParamSpec(
+                    name = "action_name",
+                    type = "string",
+                    description = "Exact name or ID of the configured direct action on that app.",
+                    required = true
+                ),
+                ToolParamSpec(
+                    name = "params_json",
+                    type = "string",
+                    description = "JSON object string filling the action's {placeholder} parameters, e.g. '{\"query\":\"Daft Punk\"}'."
+                )
+            )
         )
     )
 
@@ -311,7 +335,7 @@ object AssistantTools {
         val appsSection = if (enabledApps.isNotEmpty()) {
             buildString {
                 appendLine()
-                appendLine("User-selected apps & per-app interaction preferences (from Apps tab):")
+                appendLine("User-selected apps & direct custom integrations (from Apps tab):")
                 enabledApps.take(25).forEach { cfg ->
                     val extras = buildList {
                         add("mode=${cfg.interactionMode.label}")
@@ -320,6 +344,11 @@ object AssistantTools {
                         if (cfg.customNotes.isNotBlank()) add("notes=\"${cfg.customNotes}\"")
                     }.joinToString(", ")
                     appendLine("- ${cfg.displayName} (${cfg.packageName}): $extras")
+                    cfg.directActions.forEach { act ->
+                        val placeholders = com.assistant.gemini.apps.CustomAppActionExecutor.extractPlaceholderNames(act)
+                        val paramList = if (placeholders.isEmpty()) "no params" else "params: ${placeholders.joinToString(", ")}"
+                        appendLine("    * direct_action=\"${act.name}\" ($paramList) — ${act.description}")
+                    }
                 }
             }
         } else {
@@ -350,9 +379,9 @@ object AssistantTools {
             5. Porter / Shizuku privileged control (`$TOOL_PORTER_ACTION`) [currently $porterStatus]:
                - Use `$TOOL_PORTER_ACTION` for deeper system/app control (Wi-Fi/Bluetooth toggles, Android settings get/put, force-stopping apps, ADB input taps/keyevents, or shell commands) when Porter is connected.
                - Prefer structured actions (`toggle_wifi`, `put_setting`, `force_stop_app`, `keyevent`, etc.) over raw `shell` whenever possible.
-            6. Other apps (`$TOOL_OPEN_APP`, `$TOOL_SCREEN_ACTION`):
-               - Use `$TOOL_OPEN_APP` to launch installed apps by name or user alias.
-               - Use `$TOOL_SCREEN_ACTION` to read or interact with the current screen via Android Accessibility if requested.
+            6. User-configured direct app actions (`$TOOL_RUN_CUSTOM_APP_ACTION`) & Other apps (`$TOOL_OPEN_APP`, `$TOOL_SCREEN_ACTION`):
+               - If an enabled app below lists a matching `direct_action`, call `$TOOL_RUN_CUSTOM_APP_ACTION` with `app_name`, `action_name`, and `params_json`.
+               - Otherwise use `$TOOL_OPEN_APP` to launch installed apps by name or alias, or `$TOOL_SCREEN_ACTION` for Accessibility screen control.
             7. Persistent Learning Memory (`$TOOL_SAVE_MEMORY`, `$TOOL_LOOKUP_MEMORY`):
                - When the user asks you to remember a preference, contact alias, routing rule, or personal fact, call `$TOOL_SAVE_MEMORY`.
                - When the user asks what you remember about something, call `$TOOL_LOOKUP_MEMORY`.

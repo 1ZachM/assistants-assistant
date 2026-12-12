@@ -33,6 +33,7 @@ class HelpAndV16HelpersTest {
         listOf(
             HelpContent.TOPIC_DEFAULT_ASSISTANT_DSP,
             HelpContent.TOPIC_TRIGGERS,
+            HelpContent.TOPIC_GESTURES_BUBBLES,
             HelpContent.TOPIC_AI_PROVIDERS,
             HelpContent.TOPIC_OFFLINE_MODELS,
             HelpContent.TOPIC_AI_MEMORY_DRIVE,

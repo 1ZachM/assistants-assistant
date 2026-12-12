@@ -443,6 +443,8 @@ class WakeWordForegroundService : Service() {
         }
 
         fun stop(context: Context) {
+            _isRunning.value = false
+            _lastStatus.value = "Off"
             context.stopService(Intent(context, WakeWordForegroundService::class.java))
         }
     }

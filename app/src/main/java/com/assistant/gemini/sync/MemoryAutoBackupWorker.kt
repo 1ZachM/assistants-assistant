@@ -25,6 +25,20 @@ class MemoryAutoBackupWorker(
         val prefs = AppPreferences(applicationContext)
         if (!prefs.driveAutoBackupMemory) return Result.success()
 
+        val repo = com.assistant.gemini.memory.MemoryRepository(applicationContext, prefs)
+        val folderSync = FolderMemorySyncManager(applicationContext, prefs, repo)
+
+        if (folderSync.hasAnyEverydayTargetConfigured()) {
+            val res = folderSync.backupNow()
+            return if (res.isSuccess) {
+                AppLogger.info("MemorySync", "Auto-backup completed: ${res.getOrNull()}")
+                Result.success()
+            } else {
+                AppLogger.warn("MemorySync", "Folder/Drive auto-backup failed; retrying: ${res.exceptionOrNull()?.message}")
+                if (runAttemptCount < 3) Result.retry() else Result.failure()
+            }
+        }
+
         val accountEmail = DriveMemorySyncManager.getSignedInEmail(applicationContext)
             ?: prefs.driveAccountEmail.takeIf { it.isNotBlank() }
             ?: return Result.success()
@@ -49,9 +63,11 @@ class MemoryAutoBackupWorker(
 
         fun enqueueIfEnabled(context: Context, preferences: AppPreferences) {
             if (!preferences.driveAutoBackupMemory) return
-            val hasAccount = DriveMemorySyncManager.getSignedInEmail(context) != null ||
+            val hasEverydayTarget = preferences.memorySyncTreeUri.isNotBlank() ||
+                preferences.memorySyncLinkedFileUri.isNotBlank()
+            val hasDriveApiAccount = DriveMemorySyncManager.getSignedInEmail(context) != null ||
                 preferences.driveAccountEmail.isNotBlank()
-            if (!hasAccount) return
+            if (!hasEverydayTarget && !hasDriveApiAccount) return
 
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)

@@ -55,11 +55,17 @@ class AssistantApp : Application() {
         private set
     lateinit var memoryRepository: MemoryRepository
         private set
+    lateinit var folderMemorySyncManager: com.assistant.gemini.sync.FolderMemorySyncManager
+        private set
     lateinit var settingsBackupManager: SettingsBackupManager
+        private set
+    lateinit var fastChargerMonitor: com.assistant.gemini.gesture.FastChargerMonitor
         private set
     lateinit var geminiClient: GeminiClient
         private set
     lateinit var openRouterClient: OpenRouterClient
+        private set
+    lateinit var anthropicClient: com.assistant.gemini.ai.AnthropicClient
         private set
     lateinit var geminiNanoClient: GeminiNanoClient
         private set
@@ -96,6 +102,8 @@ class AssistantApp : Application() {
         porterController = PorterController(this)
         installedAppsRepository = InstalledAppsRepository(this, preferences)
         memoryRepository = MemoryRepository(this, preferences)
+        folderMemorySyncManager = com.assistant.gemini.sync.FolderMemorySyncManager(this, preferences, memoryRepository)
+        fastChargerMonitor = com.assistant.gemini.gesture.FastChargerMonitor(this).also { it.start() }
         settingsBackupManager = SettingsBackupManager(
             context = this,
             preferences = preferences,
@@ -103,6 +111,7 @@ class AssistantApp : Application() {
         )
         geminiClient = GeminiClient()
         openRouterClient = OpenRouterClient()
+        anthropicClient = com.assistant.gemini.ai.AnthropicClient()
         geminiNanoClient = GeminiNanoClient(this)
         offlineModelManager = OfflineModelManager(this, preferences)
         val actionTools = AssistantActionTools(
@@ -117,6 +126,7 @@ class AssistantApp : Application() {
             preferences = preferences,
             geminiClient = geminiClient,
             openRouterClient = openRouterClient,
+            anthropicClient = anthropicClient,
             geminiNanoClient = geminiNanoClient,
             localLiteRtClient = localLiteRtClient
         )
@@ -151,8 +161,8 @@ class AssistantApp : Application() {
         if (preferences.telegramApiId > 0 && preferences.telegramApiHash.isNotBlank()) {
             tdLibManager.start(preferences.telegramApiId, preferences.telegramApiHash)
         }
-        // Note: WakeWordForegroundService is started from MainActivity.onResume() (foreground
-        // eligible state) so Android 14-17 never throws SecurityException on background starts.
+        // Note: WakeWordForegroundService and HandGestureCameraService are started from
+        // MainActivity (foreground eligible state) so Android 14-17 never throws SecurityException.
     }
 
     fun updateThemeSettings(settings: com.assistant.gemini.ui.ThemeSettings) {
@@ -174,8 +184,29 @@ class AssistantApp : Application() {
         }
     }
 
+    fun syncHandGestureService() {
+        val hasCamera = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (preferences.handGestureEnabled && hasCamera) {
+            runCatching { com.assistant.gemini.gesture.HandGestureCameraService.start(this) }
+        } else {
+            runCatching { com.assistant.gemini.gesture.HandGestureCameraService.stop(this) }
+        }
+    }
+
+    fun syncFloatingBubbles() {
+        com.assistant.gemini.overlay.FloatingBubbleOverlayService.sync(
+            context = this,
+            enabled = preferences.floatingBubblesEnabled,
+            selectedBubbles = preferences.enabledFloatingBubbles
+        )
+    }
+
     override fun onTerminate() {
         super.onTerminate()
+        fastChargerMonitor.stop()
         speechManager.destroy()
         ttsManager.shutdown()
         tdLibManager.stop()

@@ -99,7 +99,8 @@ object ConfirmationPolicy {
             AssistantTools.TOOL_NAVIGATE_OSMAND,
             AssistantTools.TOOL_CONTROL_OSMAND -> !options.osmandAutoRun
 
-            AssistantTools.TOOL_OPEN_APP -> !options.targetAppAutoRun
+            AssistantTools.TOOL_OPEN_APP,
+            AssistantTools.TOOL_RUN_CUSTOM_APP_ACTION -> !options.targetAppAutoRun
 
             AssistantTools.TOOL_SCREEN_ACTION -> {
                 val action = toolCall.args["action"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
@@ -160,6 +161,16 @@ object ConfirmationPolicy {
                     toolCall = toolCall,
                     summary = "Open app: $appName",
                     confirmationPrompt = "Open $appName? Say yes to confirm or no to cancel."
+                )
+            }
+
+            AssistantTools.TOOL_RUN_CUSTOM_APP_ACTION -> {
+                val appName = toolCall.args["app_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val actionName = toolCall.args["action_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                PendingAction(
+                    toolCall = toolCall,
+                    summary = "$appName → $actionName",
+                    confirmationPrompt = "Run \"$actionName\" in $appName? Say yes to confirm or no to cancel."
                 )
             }
 

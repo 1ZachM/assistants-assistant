@@ -183,7 +183,8 @@ class AssistantOrchestrator(
 
     private fun resolveConfirmationOptions(call: AiToolCall): ConfirmationOptions {
         val targetPkg: String? = when (call.name) {
-            AssistantTools.TOOL_OPEN_APP -> {
+            AssistantTools.TOOL_OPEN_APP,
+            AssistantTools.TOOL_RUN_CUSTOM_APP_ACTION -> {
                 val appName = call.args["app_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 installedAppsRepository.resolvePackageForQuery(appName)?.first
             }

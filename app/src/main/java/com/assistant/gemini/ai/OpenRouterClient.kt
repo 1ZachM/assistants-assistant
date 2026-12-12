@@ -43,11 +43,25 @@ class OpenRouterClient(
         model: String,
         systemInstruction: String,
         history: List<AiTurn>,
-        tools: JsonArray = AssistantTools.buildOpenAiToolsJson()
+        tools: JsonArray = AssistantTools.buildOpenAiToolsJson(),
+        endpoint: String = OPENROUTER_ENDPOINT,
+        providerLabel: String = "OpenRouter",
+        includeTools: Boolean = true,
+        requireApiKey: Boolean = true,
+        extraHeaders: Map<String, String> = mapOf(
+            "HTTP-Referer" to "https://github.com/1ZachM/assistants-assistant",
+            "X-Title" to "Assistant's Assistant"
+        )
     ): AiReply = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) {
+        if (requireApiKey && apiKey.isBlank()) {
             return@withContext AiReply.Error(
-                "OpenRouter API key is missing. Add your key in Settings or switch to Gemini."
+                "$providerLabel API key is missing. Add your key in Settings → AI Provider."
+            )
+        }
+        val cleanEndpoint = endpoint.trim()
+        if (!cleanEndpoint.startsWith("http://") && !cleanEndpoint.startsWith("https://")) {
+            return@withContext AiReply.Error(
+                "Invalid $providerLabel endpoint URL. Use http:// or https://."
             )
         }
 
@@ -55,15 +69,19 @@ class OpenRouterClient(
             model = model.trim(),
             systemInstruction = systemInstruction,
             history = history,
-            tools = tools
+            tools = if (includeTools) tools else JsonArray(emptyList())
         )
 
-        val request = Request.Builder()
-            .url(OPENROUTER_ENDPOINT)
-            .addHeader("Authorization", "Bearer ${apiKey.trim()}")
+        val builder = Request.Builder()
+            .url(cleanEndpoint)
             .addHeader("Content-Type", "application/json")
-            .addHeader("HTTP-Referer", "https://github.com/1ZachM/assistants-assistant")
-            .addHeader("X-Title", "Assistant's Assistant")
+
+        if (apiKey.isNotBlank()) {
+            builder.addHeader("Authorization", "Bearer ${apiKey.trim()}")
+        }
+        extraHeaders.forEach { (k, v) -> builder.addHeader(k, v) }
+
+        val request = builder
             .post(requestPayload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
@@ -73,13 +91,13 @@ class OpenRouterClient(
                 if (!response.isSuccessful) {
                     val apiError = extractErrorMessage(bodyString)
                     return@withContext AiReply.Error(
-                        "OpenRouter API error (${response.code}): ${apiError ?: bodyString.take(200)}"
+                        "$providerLabel API error (${response.code}): ${apiError ?: bodyString.take(220)}"
                     )
                 }
                 parseChatCompletionResponse(bodyString)
             }
         } catch (e: Exception) {
-            AiReply.Error("Network error contacting OpenRouter: ${e.message ?: e.javaClass.simpleName}")
+            AiReply.Error("Network error contacting $providerLabel: ${e.message ?: e.javaClass.simpleName}")
         }
     }
 
@@ -91,8 +109,10 @@ class OpenRouterClient(
     ): JsonObject = buildJsonObject {
         put("model", model)
         put("temperature", JsonPrimitive(0.2))
-        put("tool_choice", "auto")
-        put("tools", tools)
+        if (tools.isNotEmpty()) {
+            put("tool_choice", "auto")
+            put("tools", tools)
+        }
         put(
             "messages",
             buildJsonArray {

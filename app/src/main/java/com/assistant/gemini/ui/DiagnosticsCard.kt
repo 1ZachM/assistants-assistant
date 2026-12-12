@@ -82,12 +82,19 @@ fun DiagnosticsAndBugReportCard(
         val prefs = app.preferences
         val model = when (prefs.aiProvider) {
             AiProvider.GEMINI -> prefs.geminiModel
+            AiProvider.OPENAI -> prefs.openAiModel
+            AiProvider.XAI -> prefs.xaiModel
+            AiProvider.ANTHROPIC -> prefs.anthropicModel
             AiProvider.OPENROUTER -> prefs.openRouterModel
+            AiProvider.DEEPSEEK -> prefs.deepSeekModel
+            AiProvider.PERPLEXITY -> prefs.perplexityModel
+            AiProvider.MISTRAL -> prefs.mistralModel
+            AiProvider.CUSTOM_OPENAI -> prefs.customOpenAiModel
             AiProvider.GEMINI_NANO -> app.geminiNanoClient.uiState.value.baseModelName.ifBlank { "gemini-nano-aicore" }
             AiProvider.LOCAL_OFFLINE -> app.offlineModelManager.getSelectedModelDisplayName()
         }
-        val convSummary = if (prefs.conversationModeEnabled && prefs.conversationFollowUpTimeoutSec > 0) {
-            "On (${prefs.conversationFollowUpTimeoutSec}s)"
+        val convSummary = if (prefs.conversationModeEnabled && prefs.conversationFollowUpTimeoutSec != 0) {
+            "On (${com.assistant.gemini.data.AppPreferences.formatFollowUpTimeout(prefs.conversationFollowUpTimeoutSec)})"
         } else {
             "Off"
         }

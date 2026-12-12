@@ -73,6 +73,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -101,6 +103,18 @@ import com.assistant.gemini.voice.TurnOutcome
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+enum class SettingsScrollSection {
+    NONE,
+    TRIGGERS,
+    GESTURES_BUBBLES,
+    AI_PROVIDER,
+    PORTER,
+    TASKER,
+    TELEGRAM,
+    OSMAND,
+    DIAGNOSTICS
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AssistantRootScreen(
@@ -112,7 +126,9 @@ fun AssistantRootScreen(
     onStopListening: () -> Unit,
     onHandleTurnOutcome: (TurnOutcome) -> Unit,
     onRequestLocationPermission: () -> Unit,
-    onToggleWakeWord: (Boolean) -> Unit
+    onToggleWakeWord: (Boolean) -> Unit,
+    onToggleHandGestures: (Boolean) -> Unit,
+    onToggleFloatingBubbles: (Boolean) -> Unit
 ) {
     var showSetupWizard by remember { mutableStateOf(!app.preferences.onboardingCompleted) }
     var helpOverlayTopicId by remember { mutableStateOf<String?>(null) }
@@ -158,7 +174,13 @@ fun AssistantRootScreen(
     }
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var pendingSettingsSection by remember { mutableStateOf(SettingsScrollSection.NONE) }
     val scope = rememberCoroutineScope()
+
+    val openSettingsSection: (SettingsScrollSection) -> Unit = { section ->
+        pendingSettingsSection = section
+        selectedTab = 2
+    }
 
     val entries by app.orchestrator.entries.collectAsState()
     val pendingAction by app.orchestrator.pendingAction.collectAsState()
@@ -168,6 +190,8 @@ fun AssistantRootScreen(
     val tdAuthState by app.tdLibManager.authState.collectAsState()
     val isAccessibilityConnected by AssistantAccessibilityService.isConnected.collectAsState()
     val wakeWordRunning by WakeWordForegroundService.isRunning.collectAsState()
+    val handGestureState by com.assistant.gemini.gesture.HandGestureCameraService.state.collectAsState()
+    val bubblesRunning by com.assistant.gemini.overlay.FloatingBubbleOverlayService.isRunning.collectAsState()
     val porterState by app.porterController.uiState.collectAsState()
     val errorCount by AppLogger.errorCount.collectAsState()
 
@@ -264,11 +288,16 @@ fun AssistantRootScreen(
                     tdReady = tdAuthState is TdAuthUiState.Ready,
                     accessibilityReady = isAccessibilityConnected,
                     wakeWordRunning = wakeWordRunning,
+                    handGestureState = handGestureState,
+                    bubblesRunning = bubblesRunning,
                     porterState = porterState,
                     errorCount = errorCount,
                     onOpenSetupWizard = { showSetupWizard = true },
-                    onOpenSettings = { selectedTab = 2 },
+                    onOpenSettingsSection = openSettingsSection,
                     onOpenHelpTopic = openHelpTopic,
+                    onToggleWakeWord = onToggleWakeWord,
+                    onToggleHandGestures = onToggleHandGestures,
+                    onToggleFloatingBubbles = onToggleFloatingBubbles,
                     onMicClick = {
                         if (speechState.isListening) {
                             onStopListening()
@@ -293,7 +322,7 @@ fun AssistantRootScreen(
 
                 1 -> AppsTab(
                     app = app,
-                    onOpenSettingsTab = { selectedTab = 2 }
+                    onOpenSettingsTab = { openSettingsSection(SettingsScrollSection.TELEGRAM) }
                 )
 
                 2 -> SettingsTab(
@@ -303,9 +332,13 @@ fun AssistantRootScreen(
                     isAccessibilityConnected = isAccessibilityConnected,
                     wakeWordRunning = wakeWordRunning,
                     porterState = porterState,
+                    scrollTarget = pendingSettingsSection,
+                    onConsumedScrollTarget = { pendingSettingsSection = SettingsScrollSection.NONE },
                     onOpenSetupWizard = { showSetupWizard = true },
                     onRequestLocationPermission = onRequestLocationPermission,
                     onToggleWakeWord = onToggleWakeWord,
+                    onToggleHandGestures = onToggleHandGestures,
+                    onToggleFloatingBubbles = onToggleFloatingBubbles,
                     onOpenHelpTopic = openHelpTopic,
                     onOpenAbout = { showAboutOverlay = true }
                 )
@@ -330,16 +363,22 @@ private fun AssistantHomeTab(
     tdReady: Boolean,
     accessibilityReady: Boolean,
     wakeWordRunning: Boolean,
+    handGestureState: com.assistant.gemini.gesture.HandGestureUiState,
+    bubblesRunning: Boolean,
     porterState: PorterUiState,
     errorCount: Int,
     onOpenSetupWizard: () -> Unit,
-    onOpenSettings: () -> Unit,
+    onOpenSettingsSection: (SettingsScrollSection) -> Unit,
     onOpenHelpTopic: (String) -> Unit,
+    onToggleWakeWord: (Boolean) -> Unit,
+    onToggleHandGestures: (Boolean) -> Unit,
+    onToggleFloatingBubbles: (Boolean) -> Unit,
     onMicClick: () -> Unit,
     onSendTypedCommand: (String) -> Unit,
     onConfirmPending: () -> Unit,
     onCancelPending: () -> Unit
 ) {
+    val context = LocalContext.current
     val listState = rememberLazyListState()
     var typedInput by remember { mutableStateOf("") }
     var convEnabled by remember { mutableStateOf(app.preferences.conversationModeEnabled) }
@@ -349,16 +388,15 @@ private fun AssistantHomeTab(
     val installedOfflineModels by app.offlineModelManager.installedModels.collectAsState()
 
     val aiReady = when (app.preferences.aiProvider) {
-        AiProvider.GEMINI -> app.preferences.geminiApiKey.isNotBlank()
-        AiProvider.OPENROUTER -> app.preferences.openRouterApiKey.isNotBlank()
         AiProvider.GEMINI_NANO -> nanoState.isReady
         AiProvider.LOCAL_OFFLINE -> installedOfflineModels.isNotEmpty()
+        else -> app.preferences.hasActiveAiKey()
     }
     val aiBannerText = when (app.preferences.aiProvider) {
-        AiProvider.GEMINI -> "Gemini API key needed"
-        AiProvider.OPENROUTER -> "OpenRouter API key needed"
         AiProvider.GEMINI_NANO -> "Gemini Nano not ready yet — check AICore in Settings"
         AiProvider.LOCAL_OFFLINE -> "Download an offline model in Settings → AI Provider"
+        AiProvider.CUSTOM_OPENAI -> "Set your Custom / Ollama server URL in Settings → AI Provider"
+        else -> "${app.preferences.aiProvider.label} API key needed"
     }
 
     LaunchedEffect(entries.size) {
@@ -368,7 +406,7 @@ private fun AssistantHomeTab(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Live status strip
+        // Selectable / Interactive live status indicators strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -376,44 +414,71 @@ private fun AssistantHomeTab(
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(modifier = Modifier.clickable(onClick = onOpenSettings)) {
+            Box(modifier = Modifier.clickable { onOpenSettingsSection(SettingsScrollSection.AI_PROVIDER) }) {
                 StatusPill(
                     label = app.preferences.activeAiLabel(),
                     ok = aiReady
                 )
             }
-            if (errorCount > 0) {
-                Box(modifier = Modifier.clickable(onClick = onOpenSettings)) {
-                    StatusPill(
-                        label = "Errors: $errorCount",
-                        ok = false
-                    )
-                }
+            Box(modifier = Modifier.clickable { onToggleWakeWord(!wakeWordRunning) }) {
+                StatusPill(
+                    label = if (wakeWordRunning) "Wake: On" else "Wake: Off",
+                    ok = wakeWordRunning
+                )
             }
-            StatusPill(
-                label = if (wakeWordRunning) "Wake: On" else "Wake: Off",
-                ok = wakeWordRunning
-            )
-            StatusPill(
-                label = "TDLib",
-                ok = tdReady
-            )
-            StatusPill(
-                label = "Accessibility",
-                ok = accessibilityReady
-            )
-            StatusPill(
-                label = "Tasker",
-                ok = app.preferences.taskerEnabled && app.taskerController.isInstalled()
-            )
-            StatusPill(
-                label = "Porter",
-                ok = app.preferences.porterEnabled && porterState.isReady
-            )
-            StatusPill(
-                label = "OsmAnd",
-                ok = app.osmAndController.isInstalled()
-            )
+            Box(modifier = Modifier.clickable { onToggleHandGestures(!handGestureState.isServiceEnabled) }) {
+                val gestureLabel = when {
+                    handGestureState.isCameraActive -> "Gestures: On"
+                    handGestureState.isServiceEnabled -> "Gestures: FastChg"
+                    else -> "Gestures: Off"
+                }
+                StatusPill(
+                    label = gestureLabel,
+                    ok = handGestureState.isCameraActive
+                )
+            }
+            Box(modifier = Modifier.clickable { onToggleFloatingBubbles(!bubblesRunning) }) {
+                StatusPill(
+                    label = if (bubblesRunning) "Bubbles: On" else "Bubbles: Off",
+                    ok = bubblesRunning
+                )
+            }
+            Box(modifier = Modifier.clickable { onOpenSettingsSection(SettingsScrollSection.DIAGNOSTICS) }) {
+                StatusPill(
+                    label = if (errorCount > 0) "Errors: $errorCount" else "Logs",
+                    ok = errorCount == 0
+                )
+            }
+            Box(modifier = Modifier.clickable { openAccessibilitySettings(context) }) {
+                StatusPill(
+                    label = "Accessibility",
+                    ok = accessibilityReady
+                )
+            }
+            Box(modifier = Modifier.clickable { onOpenSettingsSection(SettingsScrollSection.TELEGRAM) }) {
+                StatusPill(
+                    label = "TDLib",
+                    ok = tdReady
+                )
+            }
+            Box(modifier = Modifier.clickable { onOpenSettingsSection(SettingsScrollSection.TASKER) }) {
+                StatusPill(
+                    label = "Tasker",
+                    ok = app.preferences.taskerEnabled && app.taskerController.isInstalled()
+                )
+            }
+            Box(modifier = Modifier.clickable { onOpenSettingsSection(SettingsScrollSection.PORTER) }) {
+                StatusPill(
+                    label = "Porter",
+                    ok = app.preferences.porterEnabled && porterState.isReady
+                )
+            }
+            Box(modifier = Modifier.clickable { onOpenSettingsSection(SettingsScrollSection.OSMAND) }) {
+                StatusPill(
+                    label = "OsmAnd",
+                    ok = app.osmAndController.isInstalled()
+                )
+            }
         }
 
         // Helpful reminder banner if active AI backend isn't ready yet
@@ -438,25 +503,9 @@ private fun AssistantHomeTab(
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(
-                        onClick = {
-                            if (app.preferences.aiProvider == AiProvider.GEMINI_NANO ||
-                                app.preferences.aiProvider == AiProvider.LOCAL_OFFLINE
-                            ) {
-                                onOpenSettings()
-                            } else {
-                                onOpenSetupWizard()
-                            }
-                        }
+                        onClick = { onOpenSettingsSection(SettingsScrollSection.AI_PROVIDER) }
                     ) {
-                        Text(
-                            if (app.preferences.aiProvider == AiProvider.GEMINI_NANO ||
-                                app.preferences.aiProvider == AiProvider.LOCAL_OFFLINE
-                            ) {
-                                "Configure"
-                            } else {
-                                "Open Setup"
-                            }
-                        )
+                        Text("Configure")
                     }
                 }
             }
@@ -797,16 +846,32 @@ private fun SettingsTab(
     isAccessibilityConnected: Boolean,
     wakeWordRunning: Boolean,
     porterState: PorterUiState,
+    scrollTarget: SettingsScrollSection,
+    onConsumedScrollTarget: () -> Unit,
     onOpenSetupWizard: () -> Unit,
     onRequestLocationPermission: () -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
+    onToggleHandGestures: (Boolean) -> Unit,
+    onToggleFloatingBubbles: (Boolean) -> Unit,
     onOpenHelpTopic: (String) -> Unit,
     onOpenAbout: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
+    val sectionOffsets = remember { mutableMapOf<SettingsScrollSection, Int>() }
     val tdError by app.tdLibManager.lastError.collectAsState()
     val wakeStatus by WakeWordForegroundService.lastStatus.collectAsState()
+
+    LaunchedEffect(scrollTarget) {
+        if (scrollTarget != SettingsScrollSection.NONE) {
+            kotlinx.coroutines.delay(120L)
+            sectionOffsets[scrollTarget]?.let { y ->
+                scrollState.animateScrollTo((y - 16).coerceAtLeast(0))
+            }
+            onConsumedScrollTarget()
+        }
+    }
 
     // Default Digital Assistant live status
     var isDefaultAssistant by remember {
@@ -821,15 +886,12 @@ private fun SettingsTab(
     var wakeWordEnabled by remember(wakeWordRunning) {
         mutableStateOf(app.preferences.wakeWordEnabled || wakeWordRunning)
     }
+    var autoWakeOnLaunch by remember { mutableStateOf(app.preferences.autoWakeOnAppLaunch) }
     var wakePhrases by remember { mutableStateOf(app.preferences.wakePhrasesRaw) }
     var hapticTrigger by remember { mutableStateOf(app.preferences.triggerHapticFeedback) }
 
     // AI provider preferences
     var selectedProvider by remember { mutableStateOf(app.preferences.aiProvider) }
-    var geminiApiKey by remember { mutableStateOf(app.preferences.geminiApiKey) }
-    var selectedGeminiModel by remember { mutableStateOf(app.preferences.geminiModel) }
-    var openRouterApiKey by remember { mutableStateOf(app.preferences.openRouterApiKey) }
-    var openRouterModel by remember { mutableStateOf(app.preferences.openRouterModel) }
 
     // Telegram preferences (moved from former Telegram bottom tab)
     var selectedTelegramMode by remember { mutableStateOf(app.preferences.telegramMode) }
@@ -865,7 +927,7 @@ private fun SettingsTab(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -899,7 +961,12 @@ private fun SettingsTab(
         AppearanceAndThemeCard(app = app)
 
         // 2. Default Digital Assistant, Google DSP & Triggers (Button & Voice)
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(
+            modifier = Modifier.onGloballyPositioned {
+                sectionOffsets[SettingsScrollSection.TRIGGERS] = it.positionInParent().y.toInt()
+            },
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1008,7 +1075,7 @@ private fun SettingsTab(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Hands-Free Voice Wake Phrase (Secondary)", fontWeight = FontWeight.Medium)
                         Text(
-                            text = if (wakeWordRunning) wakeStatus else "Listen continuously for your custom phrase (e.g. \"okay Friday\"). Note: Higher battery use.",
+                            text = if (wakeWordRunning) wakeStatus else "Listen continuously for your custom phrase (e.g. \"okay Friday\"). Tap the top Wake pill anytime to toggle.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1018,6 +1085,28 @@ private fun SettingsTab(
                         onCheckedChange = { checked ->
                             wakeWordEnabled = checked
                             onToggleWakeWord(checked)
+                        }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Start in Wake On When App Opens", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "Automatically turns Wake On whenever the app launches regardless of prior state.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = autoWakeOnLaunch,
+                        onCheckedChange = {
+                            autoWakeOnLaunch = it
+                            app.preferences.autoWakeOnAppLaunch = it
                         }
                     )
                 }
@@ -1076,8 +1165,27 @@ private fun SettingsTab(
             }
         }
 
-        // 3. AI Provider Card (Cloud Gemini, OpenRouter, On-Device Gemini Nano, or Downloadable Offline Model)
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        // 2B. Front-Camera Hand Motion Control (Fast Charger Only) & Movable Floating Bubbles
+        Box(
+            modifier = Modifier.onGloballyPositioned {
+                sectionOffsets[SettingsScrollSection.GESTURES_BUBBLES] = it.positionInParent().y.toInt()
+            }
+        ) {
+            HandGesturesAndFloatingBubblesCard(
+                app = app,
+                onToggleHandGestures = onToggleHandGestures,
+                onToggleFloatingBubbles = onToggleFloatingBubbles,
+                onOpenHelpTopic = onOpenHelpTopic
+            )
+        }
+
+        // 3. AI Provider Card (Gemini, ChatGPT, Grok, Claude, OpenRouter, DeepSeek, Perplexity, Mistral, Custom/Ollama, Gemini Nano, Offline)
+        Card(
+            modifier = Modifier.onGloballyPositioned {
+                sectionOffsets[SettingsScrollSection.AI_PROVIDER] = it.positionInParent().y.toInt()
+            },
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("AI Provider & Model", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -1113,101 +1221,14 @@ private fun SettingsTab(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                when (selectedProvider) {
-                    AiProvider.GEMINI -> {
-                        SecretTextField(
-                            value = geminiApiKey,
-                            onValueChange = {
-                                geminiApiKey = it
-                                app.preferences.geminiApiKey = it
-                            },
-                            label = "Google AI Studio API Key",
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedButton(onClick = { openUrl(context, "https://aistudio.google.com/apikey") }) {
-                            Text("Get Gemini API Key")
-                        }
-                        Text("Gemini Model Presets", style = MaterialTheme.typography.labelLarge)
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AppPreferences.GEMINI_MODELS.forEach { model ->
-                                FilterChip(
-                                    selected = selectedGeminiModel == model,
-                                    onClick = {
-                                        selectedGeminiModel = model
-                                        app.preferences.geminiModel = model
-                                    },
-                                    label = { Text(model) }
-                                )
-                            }
-                        }
-                        OutlinedTextField(
-                            value = selectedGeminiModel,
-                            onValueChange = {
-                                selectedGeminiModel = it
-                                app.preferences.geminiModel = it
-                            },
-                            label = { Text("Custom Gemini Model ID") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    AiProvider.OPENROUTER -> {
-                        SecretTextField(
-                            value = openRouterApiKey,
-                            onValueChange = {
-                                openRouterApiKey = it
-                                app.preferences.openRouterApiKey = it
-                            },
-                            label = "OpenRouter API Key (sk-or-...)",
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedButton(onClick = { openUrl(context, "https://openrouter.ai/keys") }) {
-                            Text("Get OpenRouter API Key")
-                        }
-                        Text("OpenRouter Model Presets", style = MaterialTheme.typography.labelLarge)
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AppPreferences.OPENROUTER_PRESET_MODELS.forEach { model ->
-                                FilterChip(
-                                    selected = openRouterModel == model,
-                                    onClick = {
-                                        openRouterModel = model
-                                        app.preferences.openRouterModel = model
-                                    },
-                                    label = { Text(model) }
-                                )
-                            }
-                        }
-                        OutlinedTextField(
-                            value = openRouterModel,
-                            onValueChange = {
-                                openRouterModel = it
-                                app.preferences.openRouterModel = it
-                            },
-                            label = { Text("Custom OpenRouter Model Slug") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    AiProvider.GEMINI_NANO -> {
-                        GeminiNanoSettingsSection(app = app)
-                    }
-
-                    AiProvider.LOCAL_OFFLINE -> {
-                        OfflineModelSettingsSection(app = app)
-                    }
-                }
+                AiProviderConfigBody(
+                    app = app,
+                    provider = selectedProvider
+                )
             }
         }
 
-        // 3B. Onboard AI Learning & Memory Database + Google Drive Sync (Separate from Settings Backup)
+        // 3B. Onboard AI Learning & Memory Database + Everyday Google Drive Sync (Separate from Settings Backup)
         AiLearningMemoryAndDriveCard(
             app = app,
             onOpenHelpTopic = onOpenHelpTopic
@@ -1220,7 +1241,12 @@ private fun SettingsTab(
         )
 
         // 4. Porter (ADB / Shizuku Privileged Control)
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(
+            modifier = Modifier.onGloballyPositioned {
+                sectionOffsets[SettingsScrollSection.PORTER] = it.positionInParent().y.toInt()
+            },
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1335,7 +1361,12 @@ private fun SettingsTab(
         }
 
         // 5. Tasker Integration Card
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(
+            modifier = Modifier.onGloballyPositioned {
+                sectionOffsets[SettingsScrollSection.TASKER] = it.positionInParent().y.toInt()
+            },
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val taskerInstalled = app.taskerController.isInstalled()
                 var taskerPermGranted by remember { mutableStateOf(app.taskerController.hasRunTasksPermission()) }
@@ -1492,7 +1523,12 @@ private fun SettingsTab(
         }
 
         // 6. Telegram & Accessibility Configuration (Moved from removed Telegram bottom tab)
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(
+            modifier = Modifier.onGloballyPositioned {
+                sectionOffsets[SettingsScrollSection.TELEGRAM] = it.positionInParent().y.toInt()
+            },
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1716,7 +1752,12 @@ private fun SettingsTab(
         }
 
         // 7. OsmAnd Settings
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Card(
+            modifier = Modifier.onGloballyPositioned {
+                sectionOffsets[SettingsScrollSection.OSMAND] = it.positionInParent().y.toInt()
+            },
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val osmandPkg = app.osmAndController.findInstalledPackage()
                 Row(
@@ -2051,13 +2092,21 @@ private fun SettingsTab(
         }
 
         // 9. Built-In Error Log & Bug Report System
-        DiagnosticsAndBugReportCard(
-            app = app,
-            tdAuthState = tdAuthState,
-            isAccessibilityConnected = isAccessibilityConnected,
-            wakeWordRunning = wakeWordRunning,
-            porterState = porterState
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onGloballyPositioned {
+                    sectionOffsets[SettingsScrollSection.DIAGNOSTICS] = it.positionInParent().y.toInt()
+                }
+        ) {
+            DiagnosticsAndBugReportCard(
+                app = app,
+                tdAuthState = tdAuthState,
+                isAccessibilityConnected = isAccessibilityConnected,
+                wakeWordRunning = wakeWordRunning,
+                porterState = porterState
+            )
+        }
 
         // 10. App Updates via GitHub Releases
         var githubRepo by remember { mutableStateOf(app.preferences.githubRepo) }

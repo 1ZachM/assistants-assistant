@@ -63,6 +63,7 @@ class ToolExecutor(
             AssistantTools.TOOL_TOGGLE_FLASHLIGHT -> executeToggleFlashlight(toolCall.args)
             AssistantTools.TOOL_SAVE_MEMORY -> executeSaveMemory(toolCall.args)
             AssistantTools.TOOL_LOOKUP_MEMORY -> executeLookupMemory(toolCall.args)
+            AssistantTools.TOOL_RUN_CUSTOM_APP_ACTION -> executeCustomAppAction(toolCall.args)
             else -> ToolExecutionResult(
                 success = false,
                 spokenSummary = "Unknown tool: ${toolCall.name}",
@@ -566,6 +567,69 @@ class ToolExecutor(
                 )
             },
             feedBackToGemini = true
+        )
+    }
+
+    private fun executeCustomAppAction(args: JsonObject): ToolExecutionResult {
+        val appName = args["app_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val actionName = args["action_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val paramsRaw = args["params_json"]?.jsonPrimitive?.contentOrNull
+        val params = parseVariablesJson(paramsRaw)
+
+        if (appName.isEmpty() || actionName.isEmpty()) {
+            return ToolExecutionResult(
+                success = false,
+                spokenSummary = "I need both the app name and the direct action name to run.",
+                payload = buildJsonObject { put("error", "Missing app_name or action_name") }
+            )
+        }
+
+        val enabledConfigs = preferences.getEnabledAppConfigs()
+        val needleApp = appName.lowercase()
+        val matchedConfig = enabledConfigs.firstOrNull { cfg ->
+            cfg.displayName.equals(appName, ignoreCase = true) ||
+                cfg.packageName.equals(appName, ignoreCase = true) ||
+                InstalledAppsRepository.splitAliases(cfg.aliases).any { it == needleApp }
+        } ?: enabledConfigs.firstOrNull { cfg ->
+            cfg.displayName.lowercase().contains(needleApp) ||
+                InstalledAppsRepository.splitAliases(cfg.aliases).any { it.contains(needleApp) }
+        }
+
+        if (matchedConfig == null) {
+            return ToolExecutionResult(
+                success = false,
+                spokenSummary = "No enabled app matching $appName was found in the Apps tab.",
+                payload = buildJsonObject { put("error", "App config not found: $appName") }
+            )
+        }
+
+        val needleAction = actionName.lowercase()
+        val matchedAction = matchedConfig.directActions.firstOrNull { act ->
+            act.name.equals(actionName, ignoreCase = true) || act.id.equals(actionName, ignoreCase = true)
+        } ?: matchedConfig.directActions.firstOrNull { act ->
+            act.name.lowercase().contains(needleAction) || needleAction.contains(act.name.lowercase())
+        }
+
+        if (matchedAction == null) {
+            return ToolExecutionResult(
+                success = false,
+                spokenSummary = "No direct action named $actionName is configured on ${matchedConfig.displayName}.",
+                payload = buildJsonObject { put("error", "Direct action not found: $actionName") }
+            )
+        }
+
+        val executor = com.assistant.gemini.apps.CustomAppActionExecutor(context)
+        val res = executor.execute(matchedConfig, matchedAction, params)
+        return ToolExecutionResult(
+            success = res.success,
+            spokenSummary = res.message,
+            payload = buildJsonObject {
+                put("success", res.success)
+                put("app", matchedConfig.displayName)
+                put("action", matchedAction.name)
+                res.resolvedUri?.let { put("uri", it) }
+                put("message", res.message)
+            }
         )
     }
 

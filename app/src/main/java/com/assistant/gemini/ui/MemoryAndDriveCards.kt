@@ -1,9 +1,6 @@
 package com.assistant.gemini.ui
 
-import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -48,25 +45,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.assistant.gemini.AssistantApp
-import com.assistant.gemini.diagnostics.AppLogger
 import com.assistant.gemini.memory.MemoryCategory
 import com.assistant.gemini.memory.MemoryFact
-import com.assistant.gemini.sync.DriveBackupEntry
 import com.assistant.gemini.sync.DriveMemorySyncManager
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.common.api.ApiException
+import com.assistant.gemini.sync.FolderBackupEntry
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * Dedicated Settings Card for the Onboard AI Learning & Memory Database (`assistant_memory.db`)
- * and its separate Google Drive visible folder sync (`AssistantBackups/MemoryDatabase/`).
+ * Everyday-user zero-OAuth Settings Card for the Onboard AI Learning & Memory Database
+ * (`assistant_memory.db`, single-file SQLite TRUNCATE mode) and Google Drive / Cloud Folder Sync.
+ *
+ * Uses Android's native Storage Access Framework (SAF), which natively exposes EVERY signed-in
+ * Google Drive account on the user's phone (plus Nextcloud, MEGA, OneDrive, and Local Storage)
+ * with ZERO Google Cloud Console / OAuth / SHA-1 developer setup!
  *
  * Strictly separate from the App Settings Backup card.
  */
@@ -81,14 +78,12 @@ fun AiLearningMemoryAndDriveCard(
 
     var autoLearnEnabled by remember { mutableStateOf(app.preferences.memoryAutoLearnEnabled) }
     var promptInjectionEnabled by remember { mutableStateOf(app.preferences.memoryPromptInjectionEnabled) }
-    var signedInEmail by remember {
-        mutableStateOf(
-            DriveMemorySyncManager.getSignedInEmail(context)
-                ?: app.preferences.driveAccountEmail.takeIf { it.isNotBlank() }
-        )
-    }
-    var driveSubfolder by remember { mutableStateOf(app.preferences.driveMemorySubfolder) }
-    var driveAutoBackup by remember { mutableStateOf(app.preferences.driveAutoBackupMemory) }
+    var syncTreeUri by remember { mutableStateOf(app.preferences.memorySyncTreeUri) }
+    var syncTreeLabel by remember { mutableStateOf(app.preferences.memorySyncTreeLabel) }
+    var linkedFileUri by remember { mutableStateOf(app.preferences.memorySyncLinkedFileUri) }
+    var linkedFileLabel by remember { mutableStateOf(app.preferences.memorySyncLinkedFileLabel) }
+    var subfolderName by remember { mutableStateOf(app.preferences.driveMemorySubfolder) }
+    var autoBackupEnabled by remember { mutableStateOf(app.preferences.driveAutoBackupMemory) }
     var lastBackupMs by remember { mutableStateOf(app.preferences.driveLastMemoryBackupMs) }
     var lastBackupSummary by remember { mutableStateOf(app.preferences.driveLastMemoryBackupSummary) }
     var mergeOnRestore by remember { mutableStateOf(true) }
@@ -98,76 +93,74 @@ fun AiLearningMemoryAndDriveCard(
     var syncIsError by remember { mutableStateOf(false) }
 
     var showMemoryManagerDialog by remember { mutableStateOf(false) }
-    var showOAuthSetupBox by remember { mutableStateOf(false) }
-    var driveBackupsList by remember { mutableStateOf<List<DriveBackupEntry>?>(null) }
+    var folderBackupsToPick by remember { mutableStateOf<List<FolderBackupEntry>?>(null) }
 
     val deviceSubfolder = remember { DriveMemorySyncManager.defaultDeviceSubfolderName() }
-    val appSha1 = remember { DriveMemorySyncManager.getAppSha1Fingerprint(context) }
 
     LaunchedEffect(Unit) {
         app.memoryRepository.refreshFacts()
     }
 
-    @Suppress("DEPRECATION")
-    val googleSignInLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK || result.data != null) {
-            try {
-                val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
-                val account = task.getResult(ApiException::class.java)
-                val email = account?.email
-                if (!email.isNullOrBlank()) {
-                    signedInEmail = email
-                    app.preferences.driveAccountEmail = email
-                    syncIsError = false
-                    syncNotice = "Signed into Google Drive as $email."
-                    AppLogger.info("DriveSync", "Signed into Google Drive: $email")
-                } else {
-                    syncIsError = true
-                    syncNotice = "Google Sign-In did not return an account email."
-                }
-            } catch (e: ApiException) {
-                syncIsError = true
-                val detail = if (e.statusCode == 10) {
-                    "Google Sign-In DEVELOPER_ERROR (code 10): Register package '${context.packageName}' and SHA-1 '$appSha1' in Google Cloud Console OAuth 2.0 Android Client ID (and enable Google Drive API). Expand 'OAuth Setup Info' below to copy SHA-1, or use Local .db Export/Import!"
-                } else {
-                    "Google Sign-In failed (code ${e.statusCode}): ${e.message ?: "Cancelled"}"
-                }
-                syncNotice = detail
-                showOAuthSetupBox = e.statusCode == 10
-                AppLogger.error("DriveSync", detail, e)
-            }
-        } else {
-            syncIsError = false
-            syncNotice = "Google Sign-In cancelled."
-        }
-    }
-
-    // Local / SAF fallback export & import for `assistant_memory.db`
-    val exportLocalDbLauncher = rememberLauncherForActivityResult(
+    // 1. Link a Google Drive (or Nextcloud / MEGA / OneDrive / Local) .db file ONCE -> persisted R/W URI!
+    val linkDriveFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/x-sqlite3")
     ) { uri ->
         if (uri != null) {
+            runCatching {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                context.contentResolver.takePersistableUriPermission(uri, flags)
+            }
+            val label = app.folderMemorySyncManager.resolveDisplayName(uri)
+            linkedFileUri = uri.toString()
+            linkedFileLabel = label
+            app.preferences.memorySyncLinkedFileUri = uri.toString()
+            app.preferences.memorySyncLinkedFileLabel = label
             scope.launch {
                 isSyncBusy = true
-                val res = app.memoryRepository.exportLocalDbToUri(uri)
+                val res = app.folderMemorySyncManager.backupNow()
                 syncIsError = res.isFailure
-                syncNotice = res.getOrElse { it.message ?: "Export failed." }
+                syncNotice = res.getOrElse { it.message ?: "Linked file backup failed." }
+                lastBackupMs = app.preferences.driveLastMemoryBackupMs
+                lastBackupSummary = app.preferences.driveLastMemoryBackupSummary
                 isSyncBusy = false
             }
         }
     }
 
-    val importLocalDbLauncher = rememberLauncherForActivityResult(
+    // 2. Choose a Sync Folder (supports Local / SD Card / Nextcloud / Syncthing / Drive folders + subfolders!)
+    val pickSyncFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                context.contentResolver.takePersistableUriPermission(treeUri, flags)
+            }
+            val label = app.folderMemorySyncManager.resolveDisplayName(treeUri)
+            syncTreeUri = treeUri.toString()
+            syncTreeLabel = label
+            app.preferences.memorySyncTreeUri = treeUri.toString()
+            app.preferences.memorySyncTreeLabel = label
+            syncIsError = false
+            syncNotice = "Linked Sync Folder '$label'. Tap 'Backup Database Now' anytime!"
+        }
+    }
+
+    // 3. Pick any .db file from Google Drive (all signed-in accounts!), Nextcloud, MEGA, or Local to Restore/Merge
+    val pickRestoreFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            // Also offer to remember this Drive/cloud file for future one-tap sync if none linked yet
+            runCatching {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                context.contentResolver.takePersistableUriPermission(uri, flags)
+            }
             scope.launch {
                 isSyncBusy = true
                 val res = app.memoryRepository.importLocalDbFromUri(uri, mergeOnly = mergeOnRestore)
                 syncIsError = res.isFailure
-                syncNotice = res.getOrElse { it.message ?: "Import failed." }
+                syncNotice = res.getOrElse { it.message ?: "Restore failed." }
                 isSyncBusy = false
             }
         }
@@ -216,7 +209,7 @@ fun AiLearningMemoryAndDriveCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Inject Memories into AI Prompts", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Prepends top learned facts to Gemma 4, Gemini Nano, Cloud Gemini, and OpenRouter.",
+                        "Prepends top learned facts to every active AI model (Gemma 4, Gemini, ChatGPT, Grok, Claude, etc.).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -258,112 +251,160 @@ fun AiLearningMemoryAndDriveCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.background)
 
-            // Google Drive Sync section (Visible AssistantBackups/MemoryDatabase/ hierarchy)
+            // Everyday-user Google Drive & Cloud Folder Sync (Zero OAuth / Uses phone's signed-in accounts!)
             Text(
-                text = "Cloud Memory Sync (Visible Google Drive Folders)",
+                text = "Google Drive & Cloud Folder Sync (No OAuth Needed)",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold
             )
-
-            val activePathDisplay = buildString {
-                append("${DriveMemorySyncManager.ROOT_FOLDER_NAME}/${DriveMemorySyncManager.MEMORY_FOLDER_NAME}/")
-                val cleanSub = DriveMemorySyncManager.sanitizeSubfolderName(driveSubfolder)
-                if (cleanSub.isNotEmpty()) append("$cleanSub/")
-            }
-
             Text(
-                text = if (!signedInEmail.isNullOrBlank()) {
-                    "Google Account: $signedInEmail\nDrive Path: $activePathDisplay"
-                } else {
-                    "Not signed into Google Drive yet.\nTarget Path: $activePathDisplay"
-                },
+                text = "Uses your phone's built-in file & Google Drive picker (all signed-in Google accounts, Nextcloud, MEGA, OneDrive, or Local Storage) — zero developer setup!",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            if (lastBackupMs > 0L) {
-                val formatted = remember(lastBackupMs) {
-                    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(lastBackupMs))
-                }
+            // Active sync target status box
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val hasTarget = linkedFileUri.isNotBlank() || syncTreeUri.isNotBlank()
                 Text(
-                    text = "Last Drive Backup: $formatted${if (lastBackupSummary.isNotBlank()) " · $lastBackupSummary" else ""}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
+                    text = if (hasTarget) "Active Sync Destination ✓" else "No Destination Linked Yet",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (hasTarget) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
                 )
-            }
-
-            // Drive Subfolder Selection (Root / SharedMaster / Per-Device / Custom)
-            Text("Drive Subfolder (Multi-Device Sharing)", style = MaterialTheme.typography.labelLarge)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = driveSubfolder.isBlank(),
-                    onClick = {
-                        driveSubfolder = ""
-                        app.preferences.driveMemorySubfolder = ""
-                    },
-                    label = { Text("Root (MemoryDatabase/)") }
-                )
-                FilterChip(
-                    selected = driveSubfolder == DriveMemorySyncManager.SHARED_MASTER_SUBFOLDER,
-                    onClick = {
-                        driveSubfolder = DriveMemorySyncManager.SHARED_MASTER_SUBFOLDER
-                        app.preferences.driveMemorySubfolder = DriveMemorySyncManager.SHARED_MASTER_SUBFOLDER
-                    },
-                    label = { Text("SharedMaster/") }
-                )
-                FilterChip(
-                    selected = driveSubfolder == deviceSubfolder,
-                    onClick = {
-                        driveSubfolder = deviceSubfolder
-                        app.preferences.driveMemorySubfolder = deviceSubfolder
-                    },
-                    label = { Text("$deviceSubfolder/") }
-                )
-            }
-
-            OutlinedTextField(
-                value = driveSubfolder,
-                onValueChange = {
-                    driveSubfolder = it
-                    app.preferences.driveMemorySubfolder = it
-                },
-                label = { Text("Optional Subfolder Name (blank = MemoryDatabase root)") },
-                placeholder = { Text("SharedMaster or Pixel_9_Pro_XL") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // Sign-In / Sign-Out & Backup / Restore Buttons
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (signedInEmail.isNullOrBlank()) {
-                    Button(
-                        enabled = !isSyncBusy,
-                        onClick = {
-                            val client = DriveMemorySyncManager.buildGoogleSignInClient(context)
-                            googleSignInLauncher.launch(client.signInIntent)
-                        }
-                    ) {
-                        Text("Sign In to Google Drive")
+                if (linkedFileUri.isNotBlank()) {
+                    Text(
+                        text = "• Google Drive / Cloud File: ${linkedFileLabel.ifBlank { "assistant_memory_latest.db" }}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                if (syncTreeUri.isNotBlank()) {
+                    val cleanSub = DriveMemorySyncManager.sanitizeSubfolderName(subfolderName)
+                    val pathText = if (cleanSub.isNotEmpty()) "${syncTreeLabel.ifBlank { "Folder" }}/$cleanSub/" else "${syncTreeLabel.ifBlank { "Folder" }}/"
+                    Text(
+                        text = "• Sync Folder: $pathText",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                if (lastBackupMs > 0L) {
+                    val formatted = remember(lastBackupMs) {
+                        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(lastBackupMs))
                     }
-                } else {
+                    Text(
+                        text = "Last Backup: $formatted${if (lastBackupSummary.isNotBlank()) " · $lastBackupSummary" else ""}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            // Pick Google Drive file or Sync Folder
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    enabled = !isSyncBusy,
+                    onClick = {
+                        // Opens system picker showing Google Drive (all accounts!), Nextcloud, MEGA, Local!
+                        linkDriveFileLauncher.launch(DriveMemorySyncManager.LATEST_DB_NAME)
+                    }
+                ) {
+                    Text(if (linkedFileUri.isBlank()) "Save / Link to Google Drive" else "Change Linked Drive File")
+                }
+
+                OutlinedButton(
+                    enabled = !isSyncBusy,
+                    onClick = { pickSyncFolderLauncher.launch(null) }
+                ) {
+                    Text(if (syncTreeUri.isBlank()) "Choose Sync Folder" else "Change Sync Folder")
+                }
+
+                if (linkedFileUri.isNotBlank() || syncTreeUri.isNotBlank()) {
+                    TextButton(onClick = {
+                        linkedFileUri = ""
+                        linkedFileLabel = ""
+                        syncTreeUri = ""
+                        syncTreeLabel = ""
+                        app.preferences.memorySyncLinkedFileUri = ""
+                        app.preferences.memorySyncLinkedFileLabel = ""
+                        app.preferences.memorySyncTreeUri = ""
+                        app.preferences.memorySyncTreeLabel = ""
+                        syncNotice = "Cleared linked sync targets."
+                    }) {
+                        Text("Unlink")
+                    }
+                }
+            }
+
+            // Subfolder selector when using Sync Folder
+            if (syncTreeUri.isNotBlank()) {
+                Text("Subfolder Inside Sync Folder (Multi-Device)", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = subfolderName.isBlank(),
+                        onClick = {
+                            subfolderName = ""
+                            app.preferences.driveMemorySubfolder = ""
+                        },
+                        label = { Text("Folder Root") }
+                    )
+                    FilterChip(
+                        selected = subfolderName == DriveMemorySyncManager.SHARED_MASTER_SUBFOLDER,
+                        onClick = {
+                            subfolderName = DriveMemorySyncManager.SHARED_MASTER_SUBFOLDER
+                            app.preferences.driveMemorySubfolder = DriveMemorySyncManager.SHARED_MASTER_SUBFOLDER
+                        },
+                        label = { Text("SharedMaster/") }
+                    )
+                    FilterChip(
+                        selected = subfolderName == deviceSubfolder,
+                        onClick = {
+                            subfolderName = deviceSubfolder
+                            app.preferences.driveMemorySubfolder = deviceSubfolder
+                        },
+                        label = { Text("$deviceSubfolder/") }
+                    )
+                }
+                OutlinedTextField(
+                    value = subfolderName,
+                    onValueChange = {
+                        subfolderName = it
+                        app.preferences.driveMemorySubfolder = it
+                    },
+                    label = { Text("Optional Subfolder Name") },
+                    placeholder = { Text("SharedMaster or Pixel_9_Pro_XL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // Backup & Restore action row
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (linkedFileUri.isNotBlank() || syncTreeUri.isNotBlank()) {
                     Button(
                         enabled = !isSyncBusy,
                         onClick = {
-                            val acct = signedInEmail ?: return@Button
                             scope.launch {
                                 isSyncBusy = true
-                                syncNotice = "Uploading assistant_memory.db to Drive..."
                                 syncIsError = false
-                                val mgr = DriveMemorySyncManager(context, acct, app.preferences, app.memoryRepository)
-                                val res = mgr.backupDatabase(subfolder = driveSubfolder)
+                                syncNotice = "Backing up assistant_memory.db..."
+                                val res = app.folderMemorySyncManager.backupNow()
                                 syncIsError = res.isFailure
-                                syncNotice = res.getOrElse { it.message ?: "Drive backup failed." }
+                                syncNotice = res.getOrElse { it.message ?: "Backup failed." }
                                 lastBackupMs = app.preferences.driveLastMemoryBackupMs
                                 lastBackupSummary = app.preferences.driveLastMemoryBackupSummary
                                 isSyncBusy = false
@@ -372,48 +413,55 @@ fun AiLearningMemoryAndDriveCard(
                     ) {
                         Text(if (isSyncBusy) "Syncing..." else "Backup Database Now")
                     }
+                }
 
+                if (linkedFileUri.isNotBlank()) {
                     OutlinedButton(
                         enabled = !isSyncBusy,
                         onClick = {
-                            val acct = signedInEmail ?: return@OutlinedButton
                             scope.launch {
                                 isSyncBusy = true
-                                syncNotice = "Loading backups from $activePathDisplay..."
-                                syncIsError = false
-                                val mgr = DriveMemorySyncManager(context, acct, app.preferences, app.memoryRepository)
-                                val res = mgr.listBackups(subfolder = driveSubfolder)
+                                val res = app.folderMemorySyncManager.restoreFromLinkedFile(mergeOnly = mergeOnRestore)
+                                syncIsError = res.isFailure
+                                syncNotice = res.getOrElse { it.message ?: "Restore failed." }
+                                isSyncBusy = false
+                            }
+                        }
+                    ) {
+                        Text(if (mergeOnRestore) "Merge from Linked File" else "Restore Linked File")
+                    }
+                }
+
+                if (syncTreeUri.isNotBlank()) {
+                    OutlinedButton(
+                        enabled = !isSyncBusy,
+                        onClick = {
+                            scope.launch {
+                                isSyncBusy = true
+                                val res = app.folderMemorySyncManager.listFolderBackups()
                                 res.onSuccess { list ->
-                                    driveBackupsList = list
+                                    folderBackupsToPick = list
                                     if (list.isEmpty()) {
-                                        syncNotice = "No .db backup files found in $activePathDisplay yet."
-                                    } else {
-                                        syncNotice = null
+                                        syncIsError = false
+                                        syncNotice = "No .db files found in selected sync folder yet."
                                     }
                                 }.onFailure { err ->
                                     syncIsError = true
-                                    syncNotice = err.message ?: "Failed to list Drive backups."
+                                    syncNotice = err.message ?: "Could not read sync folder."
                                 }
                                 isSyncBusy = false
                             }
                         }
                     ) {
-                        Text("Restore from Google Drive")
+                        Text("Pick Snapshot from Folder")
                     }
+                }
 
-                    OutlinedButton(
-                        enabled = !isSyncBusy,
-                        onClick = {
-                            val client = DriveMemorySyncManager.buildGoogleSignInClient(context)
-                            client.signOut()
-                            signedInEmail = null
-                            app.preferences.driveAccountEmail = ""
-                            syncIsError = false
-                            syncNotice = "Signed out of Google Drive."
-                        }
-                    ) {
-                        Text("Sign Out")
-                    }
+                OutlinedButton(
+                    enabled = !isSyncBusy,
+                    onClick = { pickRestoreFileLauncher.launch(arrayOf("*/*")) }
+                ) {
+                    Text(if (mergeOnRestore) "Merge .db from Drive/Device..." else "Restore .db from Drive/Device...")
                 }
             }
 
@@ -425,7 +473,7 @@ fun AiLearningMemoryAndDriveCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Merge / Import Memories on Restore", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "When ON, merges Drive/.db facts into this device without erasing local-only rules. Turn OFF to replace completely.",
+                        "When ON, merges incoming facts without erasing local-only rules. Turn OFF to replace completely.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -442,72 +490,20 @@ fun AiLearningMemoryAndDriveCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Auto-Backup to Drive When Learned", style = MaterialTheme.typography.bodyMedium)
+                    Text("Auto-Backup When New Memories Learned", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Uses WorkManager with network constraint to sync assistant_memory.db automatically whenever a new fact is learned.",
+                        "Uses WorkManager to automatically update your linked Google Drive file or Sync Folder whenever new facts are learned.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Switch(
-                    checked = driveAutoBackup,
+                    checked = autoBackupEnabled,
                     onCheckedChange = {
-                        driveAutoBackup = it
+                        autoBackupEnabled = it
                         app.preferences.driveAutoBackupMemory = it
                     }
                 )
-            }
-
-            // Local SAF fallback for assistant_memory.db (works with Local / Drive App / Nextcloud / MEGA with zero OAuth setup)
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    enabled = !isSyncBusy,
-                    onClick = { exportLocalDbLauncher.launch("assistant_memory.db") }
-                ) {
-                    Text("Export .db File (Local/Drive/MEGA)")
-                }
-                OutlinedButton(
-                    enabled = !isSyncBusy,
-                    onClick = { importLocalDbLauncher.launch(arrayOf("*/*")) }
-                ) {
-                    Text(if (mergeOnRestore) "Merge Local .db File" else "Restore Local .db File")
-                }
-                TextButton(onClick = { showOAuthSetupBox = !showOAuthSetupBox }) {
-                    Text(if (showOAuthSetupBox) "Hide OAuth Setup" else "OAuth Setup Info")
-                }
-            }
-
-            if (showOAuthSetupBox) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.background)
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "Google Cloud Console OAuth 2.0 Setup (for Direct Drive API)",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "1. Enable 'Google Drive API' in your Google Cloud project.\n2. Create an Android OAuth 2.0 Client ID with:\n   • Package: ${context.packageName}\n   • SHA-1: $appSha1",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    OutlinedButton(onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("APK SHA-1", appSha1))
-                        syncIsError = false
-                        syncNotice = "Copied SHA-1 fingerprint to clipboard!"
-                    }) {
-                        Text("Copy SHA-1 Fingerprint")
-                    }
-                }
             }
 
             if (!syncNotice.isNullOrBlank()) {
@@ -520,21 +516,21 @@ fun AiLearningMemoryAndDriveCard(
         }
     }
 
-    // Drive backup file picker dialog
-    val backupsToPick = driveBackupsList
-    if (backupsToPick != null) {
+    // Folder snapshot picker dialog
+    val backupsList = folderBackupsToPick
+    if (backupsList != null) {
         AlertDialog(
-            onDismissRequest = { driveBackupsList = null },
+            onDismissRequest = { folderBackupsToPick = null },
             title = {
                 Text(
-                    text = if (mergeOnRestore) "Merge Memory from Google Drive" else "Restore Memory from Google Drive",
+                    text = if (mergeOnRestore) "Merge Snapshot from Folder" else "Restore Snapshot from Folder",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
             },
             text = {
-                if (backupsToPick.isEmpty()) {
-                    Text("No .db files found in this Drive folder.")
+                if (backupsList.isEmpty()) {
+                    Text("No .db backup files found in this folder.")
                 } else {
                     LazyColumn(
                         modifier = Modifier
@@ -542,7 +538,12 @@ fun AiLearningMemoryAndDriveCard(
                             .heightIn(max = 300.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(backupsToPick, key = { it.id }) { entry ->
+                        items(backupsList, key = { it.uri.toString() }) { entry ->
+                            val stamp = remember(entry.lastModifiedMs) {
+                                if (entry.lastModifiedMs > 0L) {
+                                    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(entry.lastModifiedMs))
+                                } else ""
+                            }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -553,20 +554,16 @@ fun AiLearningMemoryAndDriveCard(
                             ) {
                                 Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = "${entry.modifiedTime} · ${entry.sizeBytes / 1024} KB · ${entry.folderPath}",
+                                    text = "$stamp · ${entry.sizeBytes / 1024} KB · ${entry.folderLabel}/",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Button(
                                     onClick = {
-                                        val acct = signedInEmail ?: return@Button
-                                        driveBackupsList = null
+                                        folderBackupsToPick = null
                                         scope.launch {
                                             isSyncBusy = true
-                                            syncIsError = false
-                                            syncNotice = "Downloading ${entry.name}..."
-                                            val mgr = DriveMemorySyncManager(context, acct, app.preferences, app.memoryRepository)
-                                            val res = mgr.restoreDatabase(entry.id, mergeOnly = mergeOnRestore)
+                                            val res = app.memoryRepository.importLocalDbFromUri(entry.uri, mergeOnly = mergeOnRestore)
                                             syncIsError = res.isFailure
                                             syncNotice = res.getOrElse { it.message ?: "Restore failed." }
                                             isSyncBusy = false
@@ -581,12 +578,11 @@ fun AiLearningMemoryAndDriveCard(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { driveBackupsList = null }) { Text("Close") }
+                TextButton(onClick = { folderBackupsToPick = null }) { Text("Close") }
             }
         )
     }
 
-    // View / Edit Learned Memories dialog
     if (showMemoryManagerDialog) {
         MemoryManagerDialog(
             facts = facts,

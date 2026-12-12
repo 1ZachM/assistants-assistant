@@ -30,8 +30,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var app: AssistantApp
     private val hasMicPermission = MutableStateFlow(false)
     private val hasLocationPermission = MutableStateFlow(false)
+    private val hasCameraPermission = MutableStateFlow(false)
     private var listenAfterMicGrant = false
     private var enableWakeWordAfterMicGrant = false
+    private var enableHandGestureAfterCameraGrant = false
     private var isActivityResumed = false
     private val localKeyTriggerDetector = HardwareTriggerDetector()
 
@@ -53,6 +55,20 @@ class MainActivity : ComponentActivity() {
             startVoiceCapture(isFollowUp = false, followUpTimeoutSec = 0)
         } else {
             listenAfterMicGrant = false
+        }
+    }
+
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission.value = granted
+        if (granted && enableHandGestureAfterCameraGrant) {
+            enableHandGestureAfterCameraGrant = false
+            app.preferences.handGestureEnabled = true
+            requestNotificationPermissionIfNeeded()
+            app.syncHandGestureService()
+        } else {
+            enableHandGestureAfterCameraGrant = false
         }
     }
 
@@ -82,6 +98,7 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { _ ->
         app.syncWakeWordService()
+        app.syncHandGestureService()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,6 +106,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         app = application as AssistantApp
         refreshPermissionStates()
+
+        // Always start in Wake On when the app is turned on (regardless of prior state)
+        // when autoWakeOnAppLaunch is enabled and mic permission is already granted.
+        if (app.preferences.autoWakeOnAppLaunch && hasMicPermission.value) {
+            app.preferences.wakeWordEnabled = true
+            app.syncWakeWordService()
+        }
 
         setContent {
             val micGranted by hasMicPermission.collectAsState()
@@ -128,6 +152,12 @@ class MainActivity : ComponentActivity() {
                     },
                     onToggleWakeWord = { enabled ->
                         handleWakeWordToggle(enabled)
+                    },
+                    onToggleHandGestures = { enabled ->
+                        handleHandGestureToggle(enabled)
+                    },
+                    onToggleFloatingBubbles = { enabled ->
+                        handleFloatingBubblesToggle(enabled)
                     }
                 )
             }
@@ -147,8 +177,15 @@ class MainActivity : ComponentActivity() {
         isActivityResumed = true
         refreshPermissionStates()
         app.porterController.refreshAvailability()
+        app.fastChargerMonitor.refreshNow()
         if (app.preferences.wakeWordEnabled && !WakeWordForegroundService.isRunning.value) {
             app.syncWakeWordService()
+        }
+        if (app.preferences.handGestureEnabled && !com.assistant.gemini.gesture.HandGestureCameraService.state.value.isServiceEnabled) {
+            app.syncHandGestureService()
+        }
+        if (app.preferences.floatingBubblesEnabled) {
+            app.syncFloatingBubbles()
         }
     }
 
@@ -252,6 +289,38 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun handleHandGestureToggle(enabled: Boolean) {
+        if (!enabled) {
+            app.preferences.handGestureEnabled = false
+            app.syncHandGestureService()
+            return
+        }
+        refreshPermissionStates()
+        if (hasCameraPermission.value) {
+            app.preferences.handGestureEnabled = true
+            requestNotificationPermissionIfNeeded()
+            app.syncHandGestureService()
+        } else {
+            enableHandGestureAfterCameraGrant = true
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun handleFloatingBubblesToggle(enabled: Boolean) {
+        if (!enabled) {
+            app.preferences.floatingBubblesEnabled = false
+            app.syncFloatingBubbles()
+            return
+        }
+        if (com.assistant.gemini.overlay.FloatingBubbleOverlayService.canDrawOverlays(this)) {
+            app.preferences.floatingBubblesEnabled = true
+            app.syncFloatingBubbles()
+        } else {
+            app.preferences.floatingBubblesEnabled = true
+            com.assistant.gemini.overlay.FloatingBubbleOverlayService.openOverlayPermissionSettings(this)
+        }
+    }
+
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -268,6 +337,11 @@ class MainActivity : ComponentActivity() {
         hasMicPermission.value = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        hasCameraPermission.value = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
 
         val fine = ContextCompat.checkSelfPermission(

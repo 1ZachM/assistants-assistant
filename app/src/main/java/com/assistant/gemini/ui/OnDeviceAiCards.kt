@@ -338,8 +338,8 @@ fun OfflineModelSettingsSection(app: AssistantApp) {
             }
         }
 
-        // Active download / import progress banner
-        if (downloadState.isDownloading) {
+        // Active download / waiting-for-network / paused banner
+        if (downloadState.isDownloading || downloadState.isPaused) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -356,10 +356,26 @@ fun OfflineModelSettingsSection(app: AssistantApp) {
                     Text(
                         text = downloadState.statusMessage ?: "Downloading ${downloadState.modelName}...",
                         style = MaterialTheme.typography.bodySmall,
+                        color = if (downloadState.waitingForNetwork) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = { app.offlineModelManager.cancelDownload() }) {
-                        Text("Cancel")
+                    if (downloadState.isDownloading) {
+                        TextButton(onClick = { app.offlineModelManager.pauseDownload() }) {
+                            Text("Pause")
+                        }
+                    } else if (downloadState.isPaused) {
+                        Row {
+                            TextButton(onClick = { app.offlineModelManager.resumePausedDownload() }) {
+                                Text("Resume")
+                            }
+                            TextButton(onClick = { app.offlineModelManager.cancelAndDiscardDownload() }) {
+                                Text("Discard")
+                            }
+                        }
                     }
                 }
                 val progress = downloadState.progressFraction
@@ -368,13 +384,13 @@ fun OfflineModelSettingsSection(app: AssistantApp) {
                         progress = { progress },
                         modifier = Modifier.fillMaxWidth()
                     )
-                } else {
+                } else if (downloadState.isDownloading) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
         }
 
-        val bannerMsg = downloadState.error ?: localNotice ?: downloadState.statusMessage
+        val bannerMsg = downloadState.error ?: localNotice ?: if (!downloadState.isPaused) downloadState.statusMessage else null
         if (!downloadState.isDownloading && !bannerMsg.isNullOrBlank()) {
             Text(
                 text = bannerMsg,
@@ -390,7 +406,7 @@ fun OfflineModelSettingsSection(app: AssistantApp) {
         HorizontalDivider(color = MaterialTheme.colorScheme.background)
 
         // Curated downloadable open-weight models + imported files
-        Text("Downloadable Open-Weight Models (No Account Needed)", style = MaterialTheme.typography.labelLarge)
+        Text("Downloadable Open-Weight Models (Resumable · No Account Needed)", style = MaterialTheme.typography.labelLarge)
 
         val installedById = installedModels.associateBy { it.spec.id }
         val customImported = installedModels.filter { it.spec.isImported }
@@ -398,16 +414,19 @@ fun OfflineModelSettingsSection(app: AssistantApp) {
         OfflineModelCatalog.PRESETS.forEach { preset ->
             val installed = installedById[preset.id]
             val isSelected = selectedModelId == preset.id
+            val savedPartialBytes = if (installed == null) app.offlineModelManager.partialBytesFor(preset) else 0L
             OfflineModelRow(
                 title = preset.displayName,
                 subtitle = "${preset.approxSizeLabel} · ${preset.minRamHint}",
                 description = preset.description,
                 isInstalled = installed != null,
                 installedSizeLabel = installed?.let { OfflineModelManager.formatSize(it.sizeBytes) },
+                partialSavedLabel = if (savedPartialBytes > 0L) OfflineModelManager.formatSize(savedPartialBytes) else null,
                 isSelected = isSelected,
                 isDownloadingThis = downloadState.isDownloading && downloadState.modelId == preset.id,
                 anyDownloadBusy = downloadState.isDownloading,
                 onDownload = { app.offlineModelManager.startDownload(preset) },
+                onDiscardPartial = { app.offlineModelManager.cancelAndDiscardDownload(preset) },
                 onSelect = {
                     selectedModelId = preset.id
                     app.preferences.offlineSelectedModelId = preset.id
@@ -432,10 +451,12 @@ fun OfflineModelSettingsSection(app: AssistantApp) {
                 description = imported.spec.description,
                 isInstalled = true,
                 installedSizeLabel = OfflineModelManager.formatSize(imported.sizeBytes),
+                partialSavedLabel = null,
                 isSelected = isSelected,
                 isDownloadingThis = false,
                 anyDownloadBusy = downloadState.isDownloading,
                 onDownload = {},
+                onDiscardPartial = {},
                 onSelect = {
                     selectedModelId = imported.spec.id
                     app.preferences.offlineSelectedModelId = imported.spec.id
@@ -461,10 +482,12 @@ private fun OfflineModelRow(
     description: String,
     isInstalled: Boolean,
     installedSizeLabel: String?,
+    partialSavedLabel: String?,
     isSelected: Boolean,
     isDownloadingThis: Boolean,
     anyDownloadBusy: Boolean,
     onDownload: () -> Unit,
+    onDiscardPartial: () -> Unit,
     onSelect: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -504,7 +527,9 @@ private fun OfflineModelRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -513,7 +538,21 @@ private fun OfflineModelRow(
                     enabled = !anyDownloadBusy,
                     onClick = onDownload
                 ) {
-                    Text(if (isDownloadingThis) "Downloading..." else "Download")
+                    Text(
+                        when {
+                            isDownloadingThis -> "Downloading..."
+                            !partialSavedLabel.isNullOrBlank() -> "Resume ($partialSavedLabel saved)"
+                            else -> "Download"
+                        }
+                    )
+                }
+                if (!partialSavedLabel.isNullOrBlank() && !isDownloadingThis) {
+                    OutlinedButton(
+                        enabled = !anyDownloadBusy,
+                        onClick = onDiscardPartial
+                    ) {
+                        Text("Discard Partial")
+                    }
                 }
             } else {
                 if (!isSelected) {

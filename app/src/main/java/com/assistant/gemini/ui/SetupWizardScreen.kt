@@ -81,10 +81,6 @@ fun SetupWizardScreen(
 
     // Reactive copies of preferences so wizard updates immediately
     var selectedProvider by remember { mutableStateOf(app.preferences.aiProvider) }
-    var geminiApiKey by remember { mutableStateOf(app.preferences.geminiApiKey) }
-    var geminiModel by remember { mutableStateOf(app.preferences.geminiModel) }
-    var openRouterApiKey by remember { mutableStateOf(app.preferences.openRouterApiKey) }
-    var openRouterModel by remember { mutableStateOf(app.preferences.openRouterModel) }
 
     var tdApiIdText by remember {
         mutableStateOf(app.preferences.telegramApiId.takeIf { it > 0 }?.toString().orEmpty())
@@ -97,13 +93,15 @@ fun SetupWizardScreen(
 
     var osmandProfile by remember { mutableStateOf(app.preferences.osmandDefaultProfile) }
 
+    var configVersion by remember { mutableIntStateOf(0) }
     val nanoState by app.geminiNanoClient.uiState.collectAsState()
     val installedOfflineModels by app.offlineModelManager.installedModels.collectAsState()
-    val aiKeyReady = when (selectedProvider) {
-        AiProvider.GEMINI -> geminiApiKey.isNotBlank()
-        AiProvider.OPENROUTER -> openRouterApiKey.isNotBlank()
-        AiProvider.GEMINI_NANO -> nanoState.isReady
-        AiProvider.LOCAL_OFFLINE -> installedOfflineModels.isNotEmpty()
+    val aiKeyReady = remember(selectedProvider, configVersion, nanoState.isReady, installedOfflineModels.size) {
+        when (selectedProvider) {
+            AiProvider.GEMINI_NANO -> nanoState.isReady
+            AiProvider.LOCAL_OFFLINE -> installedOfflineModels.isNotEmpty()
+            else -> app.preferences.hasActiveAiKey()
+        }
     }
     val osmandPkg = app.osmAndController.findInstalledPackage()
 
@@ -236,7 +234,7 @@ fun SetupWizardScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "Connect to Cloud Gemini or OpenRouter, use Pixel's built-in on-device Gemini Nano, or download an offline open-weight model for any phone.",
+                            "Connect to Gemini, ChatGPT (OpenAI), Grok (xAI), Claude (Anthropic), DeepSeek, Perplexity, Mistral, OpenRouter, local Ollama, Pixel Gemini Nano, or an offline Gemma 4 model.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -257,134 +255,21 @@ fun SetupWizardScreen(
                             }
                         }
 
-                        when (selectedProvider) {
-                            AiProvider.GEMINI -> {
-                                WizardCard(
-                                    title = "Google AI Studio (Gemini)",
-                                    ready = geminiApiKey.isNotBlank(),
-                                    statusText = if (geminiApiKey.isNotBlank()) "Key Saved" else "Key Needed"
-                                ) {
-                                    Text(
-                                        "Create a free API key at aistudio.google.com/apikey and paste it below.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    OutlinedButton(
-                                        onClick = { openUrl(context, "https://aistudio.google.com/apikey") }
-                                    ) {
-                                        Text("Open Google AI Studio")
-                                    }
-                                    SecretTextField(
-                                        value = geminiApiKey,
-                                        onValueChange = {
-                                            geminiApiKey = it
-                                            app.preferences.geminiApiKey = it
-                                        },
-                                        label = "Gemini API Key",
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Text("Model Presets", style = MaterialTheme.typography.labelMedium)
-                                    Row(
-                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        AppPreferences.GEMINI_MODELS.forEach { model ->
-                                            FilterChip(
-                                                selected = geminiModel == model,
-                                                onClick = {
-                                                    geminiModel = model
-                                                    app.preferences.geminiModel = model
-                                                },
-                                                label = { Text(model) }
-                                            )
-                                        }
-                                    }
-                                    OutlinedTextField(
-                                        value = geminiModel,
-                                        onValueChange = {
-                                            geminiModel = it
-                                            app.preferences.geminiModel = it
-                                        },
-                                        label = { Text("Custom Gemini Model ID") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
-
-                            AiProvider.OPENROUTER -> {
-                                WizardCard(
-                                    title = "OpenRouter API Token",
-                                    ready = openRouterApiKey.isNotBlank(),
-                                    statusText = if (openRouterApiKey.isNotBlank()) "Key Saved" else "Key Needed"
-                                ) {
-                                    Text(
-                                        "Create an API key at openrouter.ai/keys. Any tool-calling model on OpenRouter works (Gemini, Claude, GPT, Llama).",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    OutlinedButton(
-                                        onClick = { openUrl(context, "https://openrouter.ai/keys") }
-                                    ) {
-                                        Text("Open OpenRouter Keys")
-                                    }
-                                    SecretTextField(
-                                        value = openRouterApiKey,
-                                        onValueChange = {
-                                            openRouterApiKey = it
-                                            app.preferences.openRouterApiKey = it
-                                        },
-                                        label = "OpenRouter API Key (sk-or-...)",
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Text("Preset Models", style = MaterialTheme.typography.labelMedium)
-                                    Row(
-                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        AppPreferences.OPENROUTER_PRESET_MODELS.forEach { model ->
-                                            FilterChip(
-                                                selected = openRouterModel == model,
-                                                onClick = {
-                                                    openRouterModel = model
-                                                    app.preferences.openRouterModel = model
-                                                },
-                                                label = { Text(model) }
-                                            )
-                                        }
-                                    }
-                                    OutlinedTextField(
-                                        value = openRouterModel,
-                                        onValueChange = {
-                                            openRouterModel = it
-                                            app.preferences.openRouterModel = it
-                                        },
-                                        label = { Text("Custom OpenRouter Model ID") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
-
-                            AiProvider.GEMINI_NANO -> {
-                                WizardCard(
-                                    title = "On-Device Gemini Nano (Pixel / AICore)",
-                                    ready = nanoState.isReady,
-                                    statusText = if (nanoState.isReady) "Ready" else "Setup"
-                                ) {
-                                    GeminiNanoSettingsSection(app = app)
-                                }
-                            }
-
-                            AiProvider.LOCAL_OFFLINE -> {
-                                WizardCard(
-                                    title = "Downloadable Offline Model (Any Phone)",
-                                    ready = installedOfflineModels.isNotEmpty(),
-                                    statusText = if (installedOfflineModels.isNotEmpty()) "${installedOfflineModels.size} Ready" else "Download"
-                                ) {
-                                    OfflineModelSettingsSection(app = app)
-                                }
-                            }
+                        WizardCard(
+                            title = selectedProvider.label,
+                            ready = aiKeyReady,
+                            statusText = if (aiKeyReady) "Ready" else "Setup"
+                        ) {
+                            Text(
+                                text = selectedProvider.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            AiProviderConfigBody(
+                                app = app,
+                                provider = selectedProvider,
+                                onConfigChanged = { configVersion++ }
+                            )
                         }
                     }
 

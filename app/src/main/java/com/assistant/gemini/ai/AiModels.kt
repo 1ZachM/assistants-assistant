@@ -4,12 +4,40 @@ import kotlinx.serialization.json.JsonObject
 
 enum class AiProvider(val label: String, val subtitle: String) {
     GEMINI(
-        label = "Gemini (Cloud)",
+        label = "Gemini (Google)",
         subtitle = "Direct Google AI Studio API key (aistudio.google.com)"
+    ),
+    OPENAI(
+        label = "ChatGPT (OpenAI)",
+        subtitle = "Direct OpenAI API key for GPT-5, GPT-4.1, GPT-4o & o4-mini (platform.openai.com)"
+    ),
+    XAI(
+        label = "Grok (xAI)",
+        subtitle = "Direct xAI API key for Grok 4 & Grok 3 models (console.x.ai)"
+    ),
+    ANTHROPIC(
+        label = "Claude (Anthropic)",
+        subtitle = "Direct Anthropic API key for Claude Sonnet, Opus & Haiku (console.anthropic.com)"
     ),
     OPENROUTER(
         label = "OpenRouter",
-        subtitle = "Unified API key for Gemini, Claude, GPT, Llama, and 200+ models"
+        subtitle = "Unified API key for Gemini, Claude, GPT, Grok, Llama & 200+ models"
+    ),
+    DEEPSEEK(
+        label = "DeepSeek",
+        subtitle = "Direct DeepSeek API key for DeepSeek-V3 Chat & R1 Reasoner (platform.deepseek.com)"
+    ),
+    PERPLEXITY(
+        label = "Perplexity",
+        subtitle = "Direct Perplexity API key for Sonar web-grounded models (perplexity.ai)"
+    ),
+    MISTRAL(
+        label = "Mistral AI",
+        subtitle = "Direct Mistral API key for Mistral Large & Small models (console.mistral.ai)"
+    ),
+    CUSTOM_OPENAI(
+        label = "Custom / Ollama",
+        subtitle = "Any OpenAI-compatible server (Ollama, LM Studio, vLLM, LocalAI, Groq, Together)"
     ),
     GEMINI_NANO(
         label = "Gemini Nano (Device)",
@@ -17,7 +45,7 @@ enum class AiProvider(val label: String, val subtitle: String) {
     ),
     LOCAL_OFFLINE(
         label = "Offline Model",
-        subtitle = "Downloadable open-weight models (Qwen3, Gemma 4) for any Android phone"
+        subtitle = "Downloadable open-weight models (Gemma 4 E4B/E2B, Qwen3) for any Android phone"
     )
 }
 

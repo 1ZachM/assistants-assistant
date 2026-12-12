@@ -23,6 +23,7 @@ object HelpContent {
     const val TOPIC_TELEGRAM_ACCESSIBILITY = "telegram_accessibility"
     const val TOPIC_OSMAND = "osmand"
     const val TOPIC_LIMITATIONS_DEVICES = "limitations_devices"
+    const val TOPIC_GESTURES_BUBBLES = "gestures_bubbles"
 
     val ALL_TOPICS: List<HelpTopic> = listOf(
         HelpTopic(
@@ -46,17 +47,36 @@ object HelpContent {
             keywords = listOf("default", "digital assistant", "dsp", "hotword", "hey google", "power button", "gemini", "voice interaction")
         ),
         HelpTopic(
+            id = TOPIC_GESTURES_BUBBLES,
+            title = "Front-Camera Hand Gestures (Fast Charger) & Floating Bubbles",
+            category = "Triggers",
+            summary = "Control the assistant with front-camera hand motions (strictly active ONLY on a fast charger) and add/subtract movable floating control bubbles over other apps.",
+            body = """
+                • Front-Facing Camera Hand Motion Control (Fast Charger ONLY):
+                  - Automatically monitors battery wattage / USB-PD fast charging. The front camera ONLY opens while connected to a fast charger and shuts down immediately when unplugged or on slow USB!
+                  - Wave in front of camera → Start voice listening.
+                  - Swipe Up → Bring Assistant's Assistant forward.
+                  - Swipe Left / Right / Down → Mute speech or stop listening.
+                  - Toggle anytime from the top 'Gestures' status pill or the floating 'Hand' bubble!
+
+                • Movable Floating Control Bubbles:
+                  - Drag any enabled bubble anywhere on screen while using other apps (positions are saved automatically).
+                  - Add or subtract any combination in Settings → Hand Gestures & Floating Bubbles: Bring App Forward, Quick Voice Mic, Wake Word On/Off, Hand Gestures On/Off, Flashlight Toggle, and Mute Speech.
+            """.trimIndent(),
+            keywords = listOf("gesture", "hand", "camera", "fast charger", "floating", "bubble", "overlay", "bring forward", "background"),
+            batteryWarning = "Front camera hand-motion sensing is strictly locked to fast-charger connections so it never drains battery on the go. Floating bubbles themselves have negligible battery impact."
+        ),
+        HelpTopic(
             id = TOPIC_TRIGGERS,
             title = "Hardware Button Triggers & Custom Wake Phrases",
             category = "Triggers",
-            summary = "Trigger voice listening with Volume button gestures (works across all apps with Accessibility enabled) or continuous custom wake phrases like 'okay Friday'.",
+            summary = "Trigger voice listening with Volume button gestures (works across all apps with Accessibility enabled) or continuous custom wake phrases like 'okay Friday'. Tap the top Wake pill to toggle anytime.",
             body = """
                 • Hardware Button Triggers (Recommended for lowest battery use):
                   Choose Double-tap Vol Up/Down, Long-press Vol Up/Down, or Vol Up + Vol Down. Works inside this app automatically, and globally across ANY app once Accessibility Service is enabled.
 
-                • Hands-Free Custom Wake Phrases:
-                  Enter any comma-separated phrases (e.g., "okay friday, hey friday" or "hey jarvis"). You can say the phrase alone to open the mic, or chain a full command ("okay Friday turn on the flashlight").
-                  Uses Android's On-Device SpeechRecognizer on Android 12+ to minimize cloud usage, and pauses automatically while active speech capture runs so the mic never collides.
+                • Hands-Free Custom Wake Phrases & Wake-On-Launch:
+                  Enter any comma-separated phrases (e.g., "okay friday, hey friday" or "hey jarvis"). By default, Wake starts ON whenever you open the app (configurable via 'Auto-enable Wake on App Launch'). Tap the top 'Wake' status pill or the floating Wake bubble to toggle On/Off anytime.
 
                 • Tasker / External Broadcast Triggers:
                   Send broadcast action com.assistant.gemini.ACTION_TRIGGER_VOICE to open the mic, or com.assistant.gemini.ACTION_RUN_COMMAND with extra 'command' to run a text command.
@@ -66,69 +86,58 @@ object HelpContent {
         ),
         HelpTopic(
             id = TOPIC_AI_PROVIDERS,
-            title = "AI Providers (Cloud Gemini, OpenRouter, Gemini Nano & Offline)",
+            title = "AI Providers (Gemini, ChatGPT, Grok, Claude, DeepSeek, Perplexity, Mistral, Ollama & Offline)",
             category = "AI & Models",
-            summary = "Switch freely between Cloud Gemini (3.5/3.6/4), OpenRouter (200+ models), built-in Pixel Gemini Nano (AICore), and downloadable offline Gemma 4 / Qwen3 models.",
+            summary = "Switch freely between Google Gemini, OpenAI ChatGPT, xAI Grok, Anthropic Claude, OpenRouter, DeepSeek, Perplexity, Mistral, Custom/Ollama servers, Pixel Gemini Nano, and Offline Gemma 4 / Qwen3.",
             body = """
-                • Gemini (Cloud): Fastest tool-calling and highest reasoning accuracy using a free or paid Google AI Studio API key.
-                • OpenRouter: One API key supporting Gemini, Claude, GPT-4o, Llama, and 200+ models.
-                • Gemini Nano (Device / AICore): Runs Google's system-managed on-device model on supported Pixel 9+ devices with a locked bootloader and updated Android AICore.
-                • Offline Model (LiteRT-LM): Runs open-weight models (Gemma 4 E4B, Gemma 4 E2B, Qwen3 0.6B, or any sideloaded .litertlm file) 100% locally on ANY modern arm64 Android phone — even with an unlocked bootloader or no internet connection.
+                • Gemini (Google): Direct Google AI Studio key (3.5/3.6/4 Flash).
+                • ChatGPT (OpenAI): Direct OpenAI key (GPT-5, GPT-5-mini, GPT-4.1, GPT-4o, o4-mini).
+                • Grok (xAI): Direct xAI key (Grok 4, Grok 3, Grok 3 Mini).
+                • Claude (Anthropic): Direct Anthropic key (Claude Sonnet 4.5, Opus 4.1, Haiku 3.5) with native tool calling.
+                • OpenRouter: One key for 200+ models across every major lab.
+                • DeepSeek, Perplexity & Mistral: Direct API keys for each provider.
+                • Custom / Ollama: Point to any OpenAI-compatible server (Ollama, LM Studio, vLLM, Groq, Together).
+                • Gemini Nano & Offline Models: 100% on-device offline AI with zero API key needed.
             """.trimIndent(),
-            keywords = listOf("gemini", "openrouter", "nano", "aicore", "offline", "gemma", "qwen", "api key", "provider")
+            keywords = listOf("gemini", "chatgpt", "openai", "grok", "xai", "claude", "anthropic", "deepseek", "perplexity", "mistral", "ollama", "openrouter", "nano", "offline", "gemma")
         ),
         HelpTopic(
             id = TOPIC_OFFLINE_MODELS,
-            title = "Offline Local Models (Gemma 4 E4B / E2B & LiteRT-LM)",
+            title = "Offline Local Models (Gemma 4 E4B / E2B) & Resumable Downloads",
             category = "AI & Models",
-            summary = "Download Gemma 4 E4B (~3.66 GB), Gemma 4 E2B (~2.58 GB), or Qwen3 0.6B (~332 MB), or import any local .litertlm file with GPU→CPU auto-fallback.",
+            summary = "Download Gemma 4 E4B (~3.66 GB), Gemma 4 E2B (~2.58 GB), or Qwen3 0.6B (~332 MB) with automatic network-drop resume (HTTP Range), or import any local .litertlm file.",
             body = """
+                • Resumable Downloads Across Network Changes:
+                  Downloads use HTTP byte-range resumption (Range: bytes=...). If Wi-Fi switches to 5G or a connection resets, your partial download is preserved on disk and automatically resumes as soon as connectivity returns — never starting over from 0! You can also Pause & Resume manually anytime.
+
                 • Model Sizing Guide:
-                  - Gemma 4 E4B Instruct (~3.66 GB): Best offline reasoning, tool calling, and memory extraction. Recommended for 12 GB+ RAM devices (e.g., Pixel 9 Pro XL).
+                  - Gemma 4 E4B Instruct (~3.66 GB): Best offline quality; recommended for 12 GB+ RAM (Pixel 9 Pro XL).
                   - Gemma 4 E2B Instruct (~2.58 GB): Strong quality for 8 GB+ RAM phones.
                   - Qwen3 0.6B INT4 (~332 MB): Ultra-fast lightweight fallback for 4–6 GB RAM devices.
 
-                • GPU vs CPU Accelerator:
-                  Auto mode tries OpenCL GPU acceleration first and automatically falls back to CPU if your device's GPU driver lacks OpenCL support.
-
-                • Optional Hugging Face Token:
-                  The built-in presets are ungated (no login needed). If you download a gated model or hit Hugging Face rate limits, add an optional HF Bearer token (obfuscated).
-
-                • Sideloading Offline:
-                  Tap 'Import .litertlm File' to load any .litertlm bundle copied onto your phone without downloading inside the app.
+                • GPU vs CPU Accelerator & Sideloading:
+                  Auto mode tries OpenCL GPU first and falls back to CPU automatically. Tap 'Import .litertlm File' to sideload any offline model bundle.
             """.trimIndent(),
-            keywords = listOf("gemma 4", "e4b", "e2b", "qwen", "litert", "litertlm", "download", "huggingface", "gpu", "opencl", "ram", "offline"),
+            keywords = listOf("gemma 4", "e4b", "e2b", "qwen", "litert", "litertlm", "download", "resume", "connection reset", "huggingface", "gpu", "opencl", "ram", "offline"),
             batteryWarning = "High CPU/GPU power draw while generating responses with large local models (especially Gemma 4 E4B). Tap 'Unload RAM' when finished to free memory."
         ),
         HelpTopic(
             id = TOPIC_AI_MEMORY_DRIVE,
-            title = "Onboard AI Learning Memory & Google Drive Sync",
+            title = "Onboard AI Learning Memory & Everyday Google Drive Folder Sync",
             category = "Memory & Backup",
-            summary = "Separate single-file SQLite database (assistant_memory.db) that remembers your aliases, routing preferences, and rules — and syncs to a visible Google Drive folder across your devices.",
+            summary = "Separate single-file SQLite database (assistant_memory.db) that syncs straight to your everyday Google Drive (or Nextcloud/MEGA/Local folder) with ZERO OAuth or developer setup.",
             body = """
                 This database is COMPLETELY SEPARATE from Settings Backup and stores ONLY what your AI learns (CONTACT_ALIAS, ROUTING_PREF, APP_RULE, GENERAL_FACT).
 
-                • How Learning Works:
-                  1. Top learned facts are automatically injected into every prompt (Gemma 4, Gemini Nano, Cloud Gemini, and OpenRouter).
-                  2. Say "Remember that..." or correct the assistant naturally — both direct memory tools and lightweight background fact extraction save permanent rules to assistant_memory.db.
-                  3. Open 'View / Edit Learned Memories' anytime to inspect, add, edit, or delete entries manually.
+                • Zero-OAuth Everyday Google Drive Sync:
+                  - Tap 'Save / Link to Google Drive' to choose any folder inside your Google Drive (using the Google accounts already signed into your phone — NO Google Cloud Console or developer OAuth needed!).
+                  - Once linked, 'Backup Database Now' and 'Auto-Backup When New Memories Learned' (WorkManager) update that exact Google Drive file automatically!
+                  - Or tap 'Choose Sync Folder' for Local Storage / SD Card / Nextcloud / Syncthing folders with automatic SharedMaster/ and per-device subfolder support + timestamped archives.
 
                 • Single-File SQLite Safety (JournalMode.TRUNCATE):
-                  Room uses TRUNCATE journal mode instead of WAL so all data stays inside one atomic assistant_memory.db file with no -wal/-shm sidecar corruption during Drive sync.
-
-                • Visible Google Drive Folder Hierarchy:
-                  Uses Drive API v3 (drive.file scope) — NOT hidden appDataFolder — storing backups in:
-                  AssistantBackups/MemoryDatabase/ (plus optional SharedMaster/ or per-device subfolders!).
-                  Each backup updates assistant_memory_latest.db AND saves a timestamped archive (assistant_memory_YYYYMMDD_HHMM.db).
-                  When restoring on another device, enable 'Merge without overwriting local-only rules' to combine knowledge across devices safely.
-
-                • Google Cloud Console OAuth Setup (Required once for Google Sign-In):
-                  In Google Cloud Console, enable the Google Drive API and create an Android OAuth 2.0 Client ID using:
-                  - Package name: com.assistant.gemini
-                  - SHA-1 fingerprint: Copy directly from the 'OAuth Setup Info' section inside the AI Memory Sync card.
-                  (If you prefer zero Google Cloud setup, use the Local .db Export / Import buttons via Android's file picker to save directly into the Google Drive app, Nextcloud, MEGA, or local storage!)
+                  Room uses TRUNCATE journal mode instead of WAL so all data stays inside one atomic assistant_memory.db file with zero -wal/-shm sidecar corruption across devices.
             """.trimIndent(),
-            keywords = listOf("memory", "learning", "database", "room", "sqlite", "truncate", "google drive", "sync", "subfolder", "sharedmaster", "merge", "oauth", "sha-1", "workmanager")
+            keywords = listOf("memory", "learning", "database", "room", "sqlite", "truncate", "google drive", "sync", "subfolder", "sharedmaster", "merge", "folder", "workmanager")
         ),
         HelpTopic(
             id = TOPIC_SETTINGS_BACKUP,

@@ -32,6 +32,25 @@ enum class AppInteractionMode(val label: String, val description: String) {
 }
 
 @Serializable
+enum class DirectActionLaunchType(val label: String) {
+    VIEW_URI("URI / Deep Link"),
+    INTENT_ACTION("Android Intent"),
+    BROADCAST("Broadcast Intent")
+}
+
+@Serializable
+data class DirectAppAction(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val launchType: DirectActionLaunchType = DirectActionLaunchType.VIEW_URI,
+    val uriTemplate: String = "",
+    val intentAction: String = "android.intent.action.VIEW",
+    val extrasTemplates: Map<String, String> = emptyMap(),
+    val targetComponentClass: String = ""
+)
+
+@Serializable
 data class AppInteractionConfig(
     val packageName: String,
     val displayName: String,
@@ -39,7 +58,8 @@ data class AppInteractionConfig(
     val interactionMode: AppInteractionMode = AppInteractionMode.AUTO,
     val aliases: String = "",
     val customNotes: String = "",
-    val requireConfirmation: Boolean = false
+    val requireConfirmation: Boolean = false,
+    val directActions: List<DirectAppAction> = emptyList()
 )
 
 class AppPreferences(context: Context) {
@@ -355,23 +375,157 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_LAST_SETTINGS_BACKUP_SUMMARY, "") ?: ""
         set(value) = prefs.edit().putString(KEY_LAST_SETTINGS_BACKUP_SUMMARY, value).apply()
 
+    // --- Additional Cloud & Custom AI Providers (ChatGPT, Grok, Claude, DeepSeek, Perplexity, Mistral, Custom/Ollama) ---
+
+    var openAiApiKey: String
+        get() = prefs.getString(KEY_OPENAI_API_KEY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_OPENAI_API_KEY, value.trim()).apply()
+
+    var openAiModel: String
+        get() = prefs.getString(KEY_OPENAI_MODEL, DEFAULT_OPENAI_MODEL) ?: DEFAULT_OPENAI_MODEL
+        set(value) = prefs.edit().putString(KEY_OPENAI_MODEL, value.trim().ifEmpty { DEFAULT_OPENAI_MODEL }).apply()
+
+    var xaiApiKey: String
+        get() = prefs.getString(KEY_XAI_API_KEY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_XAI_API_KEY, value.trim()).apply()
+
+    var xaiModel: String
+        get() = prefs.getString(KEY_XAI_MODEL, DEFAULT_XAI_MODEL) ?: DEFAULT_XAI_MODEL
+        set(value) = prefs.edit().putString(KEY_XAI_MODEL, value.trim().ifEmpty { DEFAULT_XAI_MODEL }).apply()
+
+    var anthropicApiKey: String
+        get() = prefs.getString(KEY_ANTHROPIC_API_KEY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_ANTHROPIC_API_KEY, value.trim()).apply()
+
+    var anthropicModel: String
+        get() = prefs.getString(KEY_ANTHROPIC_MODEL, DEFAULT_ANTHROPIC_MODEL) ?: DEFAULT_ANTHROPIC_MODEL
+        set(value) = prefs.edit().putString(KEY_ANTHROPIC_MODEL, value.trim().ifEmpty { DEFAULT_ANTHROPIC_MODEL }).apply()
+
+    var deepSeekApiKey: String
+        get() = prefs.getString(KEY_DEEPSEEK_API_KEY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_DEEPSEEK_API_KEY, value.trim()).apply()
+
+    var deepSeekModel: String
+        get() = prefs.getString(KEY_DEEPSEEK_MODEL, DEFAULT_DEEPSEEK_MODEL) ?: DEFAULT_DEEPSEEK_MODEL
+        set(value) = prefs.edit().putString(KEY_DEEPSEEK_MODEL, value.trim().ifEmpty { DEFAULT_DEEPSEEK_MODEL }).apply()
+
+    var perplexityApiKey: String
+        get() = prefs.getString(KEY_PERPLEXITY_API_KEY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_PERPLEXITY_API_KEY, value.trim()).apply()
+
+    var perplexityModel: String
+        get() = prefs.getString(KEY_PERPLEXITY_MODEL, DEFAULT_PERPLEXITY_MODEL) ?: DEFAULT_PERPLEXITY_MODEL
+        set(value) = prefs.edit().putString(KEY_PERPLEXITY_MODEL, value.trim().ifEmpty { DEFAULT_PERPLEXITY_MODEL }).apply()
+
+    var mistralApiKey: String
+        get() = prefs.getString(KEY_MISTRAL_API_KEY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_MISTRAL_API_KEY, value.trim()).apply()
+
+    var mistralModel: String
+        get() = prefs.getString(KEY_MISTRAL_MODEL, DEFAULT_MISTRAL_MODEL) ?: DEFAULT_MISTRAL_MODEL
+        set(value) = prefs.edit().putString(KEY_MISTRAL_MODEL, value.trim().ifEmpty { DEFAULT_MISTRAL_MODEL }).apply()
+
+    var customOpenAiBaseUrl: String
+        get() = prefs.getString(KEY_CUSTOM_OPENAI_URL, DEFAULT_CUSTOM_OPENAI_URL) ?: DEFAULT_CUSTOM_OPENAI_URL
+        set(value) = prefs.edit().putString(KEY_CUSTOM_OPENAI_URL, value.trim()).apply()
+
+    var customOpenAiApiKey: String
+        get() = prefs.getString(KEY_CUSTOM_OPENAI_KEY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CUSTOM_OPENAI_KEY, value.trim()).apply()
+
+    var customOpenAiModel: String
+        get() = prefs.getString(KEY_CUSTOM_OPENAI_MODEL, DEFAULT_CUSTOM_OPENAI_MODEL) ?: DEFAULT_CUSTOM_OPENAI_MODEL
+        set(value) = prefs.edit().putString(KEY_CUSTOM_OPENAI_MODEL, value.trim().ifEmpty { DEFAULT_CUSTOM_OPENAI_MODEL }).apply()
+
+    // --- Everyday-User Folder / Linked Google Drive File Memory Sync (Zero OAuth!) ---
+
+    var memorySyncTreeUri: String
+        get() = prefs.getString(KEY_MEMORY_SYNC_TREE_URI, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_MEMORY_SYNC_TREE_URI, value.trim()).apply()
+
+    var memorySyncTreeLabel: String
+        get() = prefs.getString(KEY_MEMORY_SYNC_TREE_LABEL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_MEMORY_SYNC_TREE_LABEL, value.trim()).apply()
+
+    var memorySyncLinkedFileUri: String
+        get() = prefs.getString(KEY_MEMORY_SYNC_LINKED_FILE_URI, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_MEMORY_SYNC_LINKED_FILE_URI, value.trim()).apply()
+
+    var memorySyncLinkedFileLabel: String
+        get() = prefs.getString(KEY_MEMORY_SYNC_LINKED_FILE_LABEL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_MEMORY_SYNC_LINKED_FILE_LABEL, value.trim()).apply()
+
+    // --- Wake-On-Launch, Front-Camera Hand Gestures (Fast Charger Only) & Floating Bubbles ---
+
+    var autoWakeOnAppLaunch: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_WAKE_ON_LAUNCH, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_WAKE_ON_LAUNCH, value).apply()
+
+    var handGestureEnabled: Boolean
+        get() = prefs.getBoolean(KEY_HAND_GESTURE_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_HAND_GESTURE_ENABLED, value).apply()
+
+    var floatingBubblesEnabled: Boolean
+        get() = prefs.getBoolean(KEY_FLOATING_BUBBLES_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_FLOATING_BUBBLES_ENABLED, value).apply()
+
+    var enabledFloatingBubbles: Set<String>
+        get() = prefs.getStringSet(KEY_ENABLED_FLOATING_BUBBLES, DEFAULT_FLOATING_BUBBLES)?.toSet()
+            ?: DEFAULT_FLOATING_BUBBLES
+        set(value) = prefs.edit().putStringSet(KEY_ENABLED_FLOATING_BUBBLES, value.toSet()).apply()
+
+    fun getBubblePosition(bubbleId: String, defaultX: Int, defaultY: Int): Pair<Int, Int> {
+        val x = prefs.getInt("bubble_pos_x_$bubbleId", defaultX)
+        val y = prefs.getInt("bubble_pos_y_$bubbleId", defaultY)
+        return x to y
+    }
+
+    fun saveBubblePosition(bubbleId: String, x: Int, y: Int) {
+        prefs.edit()
+            .putInt("bubble_pos_x_$bubbleId", x)
+            .putInt("bubble_pos_y_$bubbleId", y)
+            .apply()
+    }
+
     fun hasActiveAiKey(): Boolean = when (aiProvider) {
         AiProvider.GEMINI -> geminiApiKey.isNotBlank()
+        AiProvider.OPENAI -> openAiApiKey.isNotBlank()
+        AiProvider.XAI -> xaiApiKey.isNotBlank()
+        AiProvider.ANTHROPIC -> anthropicApiKey.isNotBlank()
         AiProvider.OPENROUTER -> openRouterApiKey.isNotBlank()
+        AiProvider.DEEPSEEK -> deepSeekApiKey.isNotBlank()
+        AiProvider.PERPLEXITY -> perplexityApiKey.isNotBlank()
+        AiProvider.MISTRAL -> mistralApiKey.isNotBlank()
+        AiProvider.CUSTOM_OPENAI -> customOpenAiBaseUrl.isNotBlank()
         AiProvider.GEMINI_NANO -> true
         AiProvider.LOCAL_OFFLINE -> true
     }
 
     fun activeAiLabel(): String = when (aiProvider) {
         AiProvider.GEMINI -> "Gemini"
+        AiProvider.OPENAI -> "ChatGPT"
+        AiProvider.XAI -> "Grok"
+        AiProvider.ANTHROPIC -> "Claude"
         AiProvider.OPENROUTER -> "OpenRouter"
+        AiProvider.DEEPSEEK -> "DeepSeek"
+        AiProvider.PERPLEXITY -> "Perplexity"
+        AiProvider.MISTRAL -> "Mistral"
+        AiProvider.CUSTOM_OPENAI -> "Custom AI"
         AiProvider.GEMINI_NANO -> "Gemini Nano"
         AiProvider.LOCAL_OFFLINE -> "Offline LLM"
     }
 
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+        const val DEFAULT_OPENAI_MODEL = "gpt-5-mini"
+        const val DEFAULT_XAI_MODEL = "grok-3-mini"
+        const val DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-5"
         const val DEFAULT_OPENROUTER_MODEL = "google/gemini-3.5-flash-lite"
+        const val DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
+        const val DEFAULT_PERPLEXITY_MODEL = "sonar"
+        const val DEFAULT_MISTRAL_MODEL = "mistral-small-latest"
+        const val DEFAULT_CUSTOM_OPENAI_URL = "http://127.0.0.1:11434/v1"
+        const val DEFAULT_CUSTOM_OPENAI_MODEL = "llama3.2"
         const val DEFAULT_OFFLINE_MODEL_ID = "gemma_4_e4b_it"
         const val DEFAULT_GITHUB_REPO = "1ZachM/assistants-assistant"
         const val DEFAULT_WAKE_PHRASES = "okay friday, hey friday"
@@ -381,6 +535,8 @@ class AppPreferences(context: Context) {
         const val MAX_CONVERSATION_TIMEOUT_SEC = 600
         const val CONVERSATION_TIMEOUT_CONTINUOUS = -1
         const val DEFAULT_ACCENT_COLOR_ARGB = 0xFF38BDF8L
+
+        val DEFAULT_FLOATING_BUBBLES = setOf("BRING_FORWARD", "WAKE_TOGGLE", "GESTURE_TOGGLE", "QUICK_MIC")
 
         val CONVERSATION_TIMEOUT_PRESETS = listOf(
             0, 5, 8, 12, 15, 20, 30, 45, 60, 90, 120, 180, 300, CONVERSATION_TIMEOUT_CONTINUOUS
@@ -402,12 +558,53 @@ class AppPreferences(context: Context) {
             "gemini-2.5-flash-lite"
         )
 
+        val OPENAI_MODELS = listOf(
+            "gpt-5-mini",
+            "gpt-5",
+            "gpt-4.1-mini",
+            "gpt-4.1",
+            "gpt-4o",
+            "o4-mini"
+        )
+
+        val XAI_MODELS = listOf(
+            "grok-4",
+            "grok-3",
+            "grok-3-mini",
+            "grok-3-fast"
+        )
+
+        val ANTHROPIC_MODELS = listOf(
+            "claude-sonnet-4-5",
+            "claude-opus-4-1",
+            "claude-3-5-haiku-latest"
+        )
+
         val OPENROUTER_PRESET_MODELS = listOf(
             "google/gemini-3.5-flash-lite",
             "google/gemini-3.6-flash",
-            "anthropic/claude-sonnet-4",
-            "openai/gpt-4o-mini",
+            "openai/gpt-5-mini",
+            "x-ai/grok-4",
+            "anthropic/claude-sonnet-4.5",
+            "deepseek/deepseek-chat",
             "meta-llama/llama-3.3-70b-instruct"
+        )
+
+        val DEEPSEEK_MODELS = listOf(
+            "deepseek-chat",
+            "deepseek-reasoner"
+        )
+
+        val PERPLEXITY_MODELS = listOf(
+            "sonar",
+            "sonar-pro",
+            "sonar-reasoning-pro"
+        )
+
+        val MISTRAL_MODELS = listOf(
+            "mistral-small-latest",
+            "mistral-large-latest",
+            "codestral-latest"
         )
 
         val WAKE_PHRASE_PRESETS = listOf(
@@ -426,8 +623,23 @@ class AppPreferences(context: Context) {
         private const val KEY_AI_PROVIDER = "ai_provider"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GEMINI_MODEL = "gemini_model"
+        private const val KEY_OPENAI_API_KEY = "openai_api_key"
+        private const val KEY_OPENAI_MODEL = "openai_model"
+        private const val KEY_XAI_API_KEY = "xai_api_key"
+        private const val KEY_XAI_MODEL = "xai_model"
+        private const val KEY_ANTHROPIC_API_KEY = "anthropic_api_key"
+        private const val KEY_ANTHROPIC_MODEL = "anthropic_model"
         private const val KEY_OPENROUTER_API_KEY = "openrouter_api_key"
         private const val KEY_OPENROUTER_MODEL = "openrouter_model"
+        private const val KEY_DEEPSEEK_API_KEY = "deepseek_api_key"
+        private const val KEY_DEEPSEEK_MODEL = "deepseek_model"
+        private const val KEY_PERPLEXITY_API_KEY = "perplexity_api_key"
+        private const val KEY_PERPLEXITY_MODEL = "perplexity_model"
+        private const val KEY_MISTRAL_API_KEY = "mistral_api_key"
+        private const val KEY_MISTRAL_MODEL = "mistral_model"
+        private const val KEY_CUSTOM_OPENAI_URL = "custom_openai_url"
+        private const val KEY_CUSTOM_OPENAI_KEY = "custom_openai_key"
+        private const val KEY_CUSTOM_OPENAI_MODEL = "custom_openai_model"
         private const val KEY_OFFLINE_MODEL_ID = "offline_model_id"
         private const val KEY_OFFLINE_BACKEND = "offline_backend"
         private const val KEY_HUGGINGFACE_TOKEN = "huggingface_token"
@@ -446,8 +658,12 @@ class AppPreferences(context: Context) {
         private const val KEY_GITHUB_REPO = "github_repo"
         private const val KEY_BUTTON_TRIGGER_TYPE = "button_trigger_type"
         private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
+        private const val KEY_AUTO_WAKE_ON_LAUNCH = "auto_wake_on_launch"
         private const val KEY_WAKE_PHRASES = "wake_phrases"
         private const val KEY_TRIGGER_HAPTIC = "trigger_haptic"
+        private const val KEY_HAND_GESTURE_ENABLED = "hand_gesture_enabled"
+        private const val KEY_FLOATING_BUBBLES_ENABLED = "floating_bubbles_enabled"
+        private const val KEY_ENABLED_FLOATING_BUBBLES = "enabled_floating_bubbles"
         private const val KEY_TASKER_ENABLED = "tasker_enabled"
         private const val KEY_PORTER_ENABLED = "porter_enabled"
         private const val KEY_PORTER_CONFIRM = "porter_confirm_v2"
@@ -465,6 +681,10 @@ class AppPreferences(context: Context) {
         private const val KEY_DRIVE_AUTO_BACKUP_MEMORY = "drive_auto_backup_memory"
         private const val KEY_DRIVE_LAST_MEMORY_BACKUP_MS = "drive_last_memory_backup_ms"
         private const val KEY_DRIVE_LAST_MEMORY_BACKUP_SUMMARY = "drive_last_memory_backup_summary"
+        private const val KEY_MEMORY_SYNC_TREE_URI = "memory_sync_tree_uri"
+        private const val KEY_MEMORY_SYNC_TREE_LABEL = "memory_sync_tree_label"
+        private const val KEY_MEMORY_SYNC_LINKED_FILE_URI = "memory_sync_linked_file_uri"
+        private const val KEY_MEMORY_SYNC_LINKED_FILE_LABEL = "memory_sync_linked_file_label"
         private const val KEY_SETTINGS_BACKUP_SAF_URI = "settings_backup_saf_uri"
         private const val KEY_SETTINGS_BACKUP_INCLUDE_SECRETS = "settings_backup_include_secrets"
         private const val KEY_WEBDAV_URL = "webdav_url"

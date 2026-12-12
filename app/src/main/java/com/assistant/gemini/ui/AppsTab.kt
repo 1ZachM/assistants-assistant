@@ -416,6 +416,142 @@ private fun AppConfigCard(
                         )
                     }
 
+                    HorizontalDivider(color = MaterialTheme.colorScheme.background)
+
+                    // Direct Functionality / Integrations Builder (like Telegram & OsmAnd!)
+                    val context = LocalContext.current
+                    var showAddActionDialog by remember { mutableStateOf(false) }
+                    val suggestedTemplates = remember(entry.packageName, entry.displayName) {
+                        com.assistant.gemini.apps.DirectAppTemplates.suggestionsFor(
+                            entry.packageName,
+                            entry.displayName
+                        )
+                    }
+
+                    Text(
+                        text = "Direct App Actions (${cfg.directActions.size} configured)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Give ${entry.displayName} direct AI actions (deep links, Android Intents, or broadcasts) just like Telegram and OsmAnd. Use {param} placeholders the AI fills from voice commands.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    // Existing configured direct actions
+                    cfg.directActions.forEach { action ->
+                        val placeholders = com.assistant.gemini.apps.CustomAppActionExecutor.extractPlaceholderNames(action)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.background)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = action.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = action.launchType.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (action.description.isNotBlank()) {
+                                Text(
+                                    text = action.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            val targetPreview = action.uriTemplate.ifBlank { action.intentAction }
+                            Text(
+                                text = "$targetPreview" +
+                                    if (placeholders.isNotEmpty()) " · Params: ${placeholders.joinToString(", ")}" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val sampleParams = placeholders.associateWith { "test" }
+                                        com.assistant.gemini.apps.CustomAppActionExecutor(context)
+                                            .execute(cfg, action, sampleParams)
+                                    }
+                                ) {
+                                    Text("Test")
+                                }
+                                TextButton(
+                                    onClick = {
+                                        val updated = cfg.directActions.filterNot { it.id == action.id }
+                                        onSaveConfig(cfg.copy(directActions = updated))
+                                    }
+                                ) {
+                                    Text("Remove")
+                                }
+                            }
+                        }
+                    }
+
+                    // One-tap suggested templates for this app
+                    val availableTemplates = suggestedTemplates.filter { tpl ->
+                        cfg.directActions.none { it.name.equals(tpl.name, ignoreCase = true) }
+                    }
+                    if (availableTemplates.isNotEmpty()) {
+                        Text("Quick Direct Templates (Tap to Add):", style = MaterialTheme.typography.labelMedium)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            availableTemplates.forEach { tpl ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        onSaveConfig(
+                                            cfg.copy(
+                                                enabled = true,
+                                                interactionMode = AppInteractionMode.DIRECT_INTEGRATION,
+                                                directActions = cfg.directActions + tpl
+                                            )
+                                        )
+                                    },
+                                    label = { Text("+ ${tpl.name}") }
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedButton(onClick = { showAddActionDialog = true }) {
+                        Text("+ Add Custom Direct Action")
+                    }
+
+                    if (showAddActionDialog) {
+                        AddCustomDirectActionDialog(
+                            appDisplayName = entry.displayName,
+                            onAdd = { newAction ->
+                                onSaveConfig(
+                                    cfg.copy(
+                                        enabled = true,
+                                        interactionMode = AppInteractionMode.DIRECT_INTEGRATION,
+                                        directActions = cfg.directActions + newAction
+                                    )
+                                )
+                                showAddActionDialog = false
+                            },
+                            onDismiss = { showAddActionDialog = false }
+                        )
+                    }
+
                     Spacer(Modifier.height(2.dp))
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -442,6 +578,122 @@ private fun AppConfigCard(
             }
         }
     }
+}
+
+@Composable
+private fun AddCustomDirectActionDialog(
+    appDisplayName: String,
+    onAdd: (com.assistant.gemini.data.DirectAppAction) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var launchType by remember { mutableStateOf(com.assistant.gemini.data.DirectActionLaunchType.VIEW_URI) }
+    var uriTemplate by remember { mutableStateOf("") }
+    var intentAction by remember { mutableStateOf(Intent.ACTION_VIEW) }
+    var extrasRaw by remember { mutableStateOf("") }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "New Direct Action for $appDisplayName",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    com.assistant.gemini.data.DirectActionLaunchType.entries.forEach { t ->
+                        FilterChip(
+                            selected = launchType == t,
+                            onClick = { launchType = t },
+                            label = { Text(t.label) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Action Name") },
+                    placeholder = { Text("e.g. Play Song, Send Message") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("AI Description (when to use)") },
+                    placeholder = { Text("Search and play a track or playlist") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = uriTemplate,
+                    onValueChange = { uriTemplate = it },
+                    label = { Text("URI / Deep Link Template (optional)") },
+                    placeholder = { Text("e.g. spotify:search:{query}") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = intentAction,
+                    onValueChange = { intentAction = it },
+                    label = { Text("Android Intent Action") },
+                    placeholder = { Text("android.intent.action.VIEW") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = extrasRaw,
+                    onValueChange = { extrasRaw = it },
+                    label = { Text("Extras (optional, key=value per line)") },
+                    placeholder = { Text("query={query}") },
+                    minLines = 2,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = name.isNotBlank() && (uriTemplate.isNotBlank() || intentAction.isNotBlank()),
+                onClick = {
+                    val extrasMap = extrasRaw.lineSequence()
+                        .map { it.trim() }
+                        .filter { it.contains("=") }
+                        .associate { line ->
+                            val k = line.substringBefore("=").trim()
+                            val v = line.substringAfter("=").trim()
+                            k to v
+                        }
+                    onAdd(
+                        com.assistant.gemini.data.DirectAppAction(
+                            id = "custom_${System.currentTimeMillis()}",
+                            name = name.trim(),
+                            description = description.trim().ifBlank { "Run ${name.trim()} in $appDisplayName" },
+                            launchType = launchType,
+                            uriTemplate = uriTemplate.trim(),
+                            intentAction = intentAction.trim().ifBlank { Intent.ACTION_VIEW },
+                            extrasTemplates = extrasMap
+                        )
+                    )
+                }
+            ) {
+                Text("Add Action")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 private fun launchInstalledApp(context: Context, packageName: String): Boolean {
