@@ -32,10 +32,14 @@
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
 
-        <!-- OsmAnd packages & API scheme -->
+        <!-- Navigation apps & URI schemes (OsmAnd, Google Maps, Waze, Organic Maps, Magic Earth) -->
         <package android:name="net.osmand.plus" />
         <package android:name="net.osmand" />
         <package android:name="net.osmand.dev" />
+        <package android:name="com.google.android.apps.maps" />
+        <package android:name="com.waze" />
+        <package android:name="app.organicmaps" />
+        <package android:name="com.generalmagic.magicearth" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="osmand.api" />
@@ -44,11 +48,26 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="geo" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="google.navigation" />
+        </intent>
 
-        <!-- Telegram packages -->
+        <!-- Messaging apps & SMS schemes (Telegram, Google Messages, WhatsApp, Signal) -->
         <package android:name="org.telegram.messenger" />
         <package android:name="org.telegram.messenger.web" />
         <package android:name="org.thunderdog.challegram" />
+        <package android:name="com.google.android.apps.messaging" />
+        <package android:name="com.whatsapp" />
+        <package android:name="org.thoughtcrime.securesms" />
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="smsto" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="sms" />
+        </intent>
 
         <!-- Tasker packages & intents -->
         <package android:name="net.dinglisch.android.taskerm" />
@@ -156,6 +175,12 @@
             android:name=".overlay.FloatingBubbleOverlayService"
             android:exported="false" />
 
+        <!-- Background voice conversation & camera-cutout dynamic pill overlay service -->
+        <service
+            android:name=".overlay.CutoutVoiceOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
         <!-- Default Digital Assistant registration (Settings -> Default apps -> Digital assistant app) -->
         <service
             android:name=".voice.AssistantVoiceInteractionService"
@@ -183,6 +208,18 @@
                 <action android:name="com.assistant.gemini.ACTION_TRIGGER_VOICE" />
                 <action android:name="com.assistant.gemini.ACTION_RUN_COMMAND" />
                 <action android:name="com.twofortyfouram.locale.intent.action.FIRE_SETTING" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Zero-sideload Pixel Watch / Wear OS notification voice-reply & quick-action receiver -->
+        <receiver
+            android:name=".wear.WearReplyReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.assistant.gemini.wear.ACTION_VOICE_REPLY" />
+                <action android:name="com.assistant.gemini.wear.ACTION_LISTEN_PHONE" />
+                <action android:name="com.assistant.gemini.wear.ACTION_TOGGLE_TORCH" />
+                <action android:name="com.assistant.gemini.wear.ACTION_STOP_VOICE" />
             </intent-filter>
         </receiver>
     </application>

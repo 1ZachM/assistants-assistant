@@ -91,4 +91,18 @@ class ConversationFlowPolicyTest {
         assertEquals(TurnFollowUpMode.CONVERSATION_FOLLOW_UP, continuousOutcome.followUpMode)
         assertEquals(com.assistant.gemini.data.AppPreferences.CONVERSATION_TIMEOUT_CONTINUOUS, continuousOutcome.timeoutSec)
     }
+
+    @Test
+    fun backgroundOverlayModeKeepsFollowUpAliveAcrossExternalAppLaunches() {
+        val outcome = ConversationFlowPolicy.shouldReopenForFollowUp(
+            conversationModeEnabled = true,
+            timeoutSec = 60,
+            userTranscript = "Open Google Maps",
+            executedToolNames = listOf(AssistantTools.TOOL_OPEN_APP),
+            hadError = false,
+            allowBackgroundOverlayFollowUp = true
+        )
+        assertEquals(TurnFollowUpMode.CONVERSATION_FOLLOW_UP, outcome.followUpMode)
+        assertEquals(60, outcome.timeoutSec)
+    }
 }

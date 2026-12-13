@@ -49,6 +49,8 @@ class AssistantApp : Application() {
         private set
     lateinit var osmAndController: OsmAndController
         private set
+    lateinit var multiAppRouter: com.assistant.gemini.navigation.MultiAppRouter
+        private set
     lateinit var taskerController: TaskerController
         private set
     lateinit var porterController: PorterController
@@ -85,6 +87,10 @@ class AssistantApp : Application() {
         private set
     lateinit var orchestrator: AssistantOrchestrator
         private set
+    lateinit var voiceController: com.assistant.gemini.voice.BackgroundVoiceController
+        private set
+    lateinit var wearCompanionManager: com.assistant.gemini.wear.WearCompanionManager
+        private set
     lateinit var updateChecker: UpdateChecker
         private set
 
@@ -108,6 +114,13 @@ class AssistantApp : Application() {
         taskerController = TaskerController(this)
         porterController = PorterController(this)
         installedAppsRepository = InstalledAppsRepository(this, preferences)
+        multiAppRouter = com.assistant.gemini.navigation.MultiAppRouter(
+            context = this,
+            osmAndController = osmAndController,
+            osmAndFavoritesRepository = osmAndFavoritesRepository,
+            telegramRouter = telegramRouter,
+            installedAppsRepository = installedAppsRepository
+        )
         memoryRepository = MemoryRepository(this, preferences)
         knowledgeBaseManager = com.assistant.gemini.memory.KnowledgeBaseManager(this, preferences)
         folderMemorySyncManager = com.assistant.gemini.sync.FolderMemorySyncManager(this, preferences, memoryRepository)
@@ -149,7 +162,8 @@ class AssistantApp : Application() {
             installedAppsRepository = installedAppsRepository,
             memoryRepository = memoryRepository,
             osmAndFavoritesRepository = osmAndFavoritesRepository,
-            knowledgeBaseManager = knowledgeBaseManager
+            knowledgeBaseManager = knowledgeBaseManager,
+            multiAppRouter = multiAppRouter
         )
         orchestrator = AssistantOrchestrator(
             preferences = preferences,
@@ -162,15 +176,29 @@ class AssistantApp : Application() {
             memoryRepository = memoryRepository,
             osmAndFavoritesRepository = osmAndFavoritesRepository,
             knowledgeBaseManager = knowledgeBaseManager,
+            multiAppRouter = multiAppRouter,
             isOsmAndInstalled = { osmAndController.isInstalled() },
             isTdLibReady = { tdLibManager.authState.value is com.assistant.gemini.telegram.TdAuthUiState.Ready }
         )
+        voiceController = com.assistant.gemini.voice.BackgroundVoiceController(
+            context = this,
+            preferences = preferences,
+            speechManager = speechManager,
+            ttsManager = ttsManager,
+            orchestrator = orchestrator
+        )
+        wearCompanionManager = com.assistant.gemini.wear.WearCompanionManager(this, preferences)
         updateChecker = UpdateChecker()
 
         // Pre-warm Room memory list & seed editable AI Capability Knowledge guides in background
         appInitScope.launch {
             memoryRepository.refreshFacts()
             knowledgeBaseManager.ensureDefaultGuidesSeeded()
+        }
+
+        // Sync Pixel Watch / Wear OS companion notification if enabled
+        if (preferences.wearCompanionEnabled) {
+            wearCompanionManager.syncCompanionNotification()
         }
 
         // Auto-start TDLib if user already saved Telegram API credentials

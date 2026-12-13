@@ -24,6 +24,7 @@ object HelpContent {
     const val TOPIC_OSMAND = "osmand"
     const val TOPIC_LIMITATIONS_DEVICES = "limitations_devices"
     const val TOPIC_GESTURES_BUBBLES = "gestures_bubbles"
+    const val TOPIC_WEAR_WATCH = "wear_watch"
 
     val ALL_TOPICS: List<HelpTopic> = listOf(
         HelpTopic(
@@ -264,6 +265,26 @@ object HelpContent {
             """.trimIndent(),
             keywords = listOf("pixel", "samsung", "xiaomi", "oneplus", "tablet", "ram", "battery", "limitations", "aicore", "bootloader", "opencl"),
             batteryWarning = "See the About & Limitations page for a full per-feature battery impact breakdown."
+        ),
+        HelpTopic(
+            id = TOPIC_WEAR_WATCH,
+            title = "Pixel Watch 3 / Wear OS Integration (No Sideloading)",
+            category = "Integrations",
+            summary = "Use Assistant's Assistant from your Pixel Watch 3 via Wear OS interactive voice-reply notifications — zero watch sideloading or ADB required.",
+            body = """
+                • How It Works Without Sideloading:
+                  Wear OS automatically mirrors Android notifications that include WearableExtender + RemoteInput voice dictation. When you enable 'Pixel Watch 3 / Wear OS Bridge' in Settings, your phone posts an interactive Assistant card directly to your watch.
+
+                • Setup in 2 Minutes:
+                  1. Turn ON 'Pixel Watch 3 / Wear OS Bridge' in Settings (and grant Notification permission).
+                  2. On your phone, open the Google Pixel Watch app → Notifications → enable Assistant's Assistant.
+                  3. Swipe up on your Pixel Watch 3, open the Assistant's Assistant notification, and tap 'Ask Assistant' to speak using your watch's microphone!
+                  4. Your phone processes the command in the background and pushes the reply straight back to your watch with a 'Reply' button for follow-up questions, plus one-tap 'Listen on Phone', 'Flashlight', and 'Stop / Mute' buttons.
+
+                • Want a Watch Tile Later Without Sideloading?
+                  Because Wear OS requires a Play Store app (or ADB sideloading) for native watch Tiles/Complications, you can optionally install 'AutoWear' from Google Play on your watch and connect it to Tasker → Plugin → Assistant's Assistant Command for one-tap watch Tiles!
+            """.trimIndent(),
+            keywords = listOf("pixel watch", "watch", "wear", "wear os", "wrist", "sideload", "tile", "autowear", "reply")
         )
     )
 

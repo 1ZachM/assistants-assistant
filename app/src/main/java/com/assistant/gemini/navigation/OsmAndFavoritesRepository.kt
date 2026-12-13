@@ -50,7 +50,50 @@ class OsmAndFavoritesRepository(
     private val _favorites = MutableStateFlow(loadPersisted())
     val favorites: StateFlow<List<OsmAndFavorite>> = _favorites.asStateFlow()
 
+    private val _quickFavoriteNames = MutableStateFlow(loadQuickFavoriteNames())
+    val quickFavoriteNames: StateFlow<List<String>> = _quickFavoriteNames.asStateFlow()
+
     fun getAll(): List<OsmAndFavorite> = _favorites.value
+
+    fun getQuickFavorites(defaultLimit: Int = DEFAULT_QUICK_LIMIT): List<OsmAndFavorite> =
+        resolveQuickFavorites(
+            allFavorites = _favorites.value,
+            curatedNames = _quickFavoriteNames.value,
+            defaultLimit = defaultLimit
+        )
+
+    fun replaceQuickFavoriteSlot(oldName: String, newName: String) {
+        val currentSlots = currentEffectiveQuickNames()
+        val updated = replaceQuickSlot(currentSlots, oldName, newName)
+        persistQuickFavoriteNames(updated)
+    }
+
+    fun pinQuickFavoriteToFront(name: String) {
+        val currentSlots = currentEffectiveQuickNames()
+        val updated = pinToFront(currentSlots, name)
+        persistQuickFavoriteNames(updated)
+    }
+
+    fun addQuickFavorite(name: String) {
+        val currentSlots = currentEffectiveQuickNames()
+        if (currentSlots.any { it.equals(name, ignoreCase = true) }) return
+        persistQuickFavoriteNames(currentSlots + name)
+    }
+
+    fun removeFromQuickFavorites(name: String) {
+        val currentSlots = currentEffectiveQuickNames()
+        val updated = removeQuickSlot(currentSlots, name)
+        persistQuickFavoriteNames(updated)
+    }
+
+    fun resetQuickFavorites() {
+        persistQuickFavoriteNames(emptyList())
+    }
+
+    private fun currentEffectiveQuickNames(): List<String> =
+        _quickFavoriteNames.value.ifEmpty {
+            _favorites.value.take(DEFAULT_QUICK_LIMIT).map { it.name }
+        }
 
     fun findBestMatch(query: String): OsmAndFavorite? = findBestMatch(query, _favorites.value)
 
@@ -65,6 +108,9 @@ class OsmAndFavoritesRepository(
     fun remove(name: String) {
         val updated = _favorites.value.filterNot { it.name.equals(name, ignoreCase = true) }
         persist(updated)
+        if (_quickFavoriteNames.value.any { it.equals(name, ignoreCase = true) }) {
+            persistQuickFavoriteNames(removeQuickSlot(_quickFavoriteNames.value, name))
+        }
     }
 
     fun replaceAll(newList: List<OsmAndFavorite>) {
@@ -168,7 +214,69 @@ class OsmAndFavoritesRepository(
         preferences.osmandFavoritesJson = json.encodeToString(list)
     }
 
+    private fun loadQuickFavoriteNames(): List<String> {
+        val raw = preferences.osmandQuickFavoritesJson
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<String>>(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistQuickFavoriteNames(names: List<String>) {
+        val deduped = names.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+        _quickFavoriteNames.value = deduped
+        preferences.osmandQuickFavoritesJson = json.encodeToString(deduped)
+    }
+
     companion object {
+        const val DEFAULT_QUICK_LIMIT = 12
+
+        fun resolveQuickFavorites(
+            allFavorites: List<OsmAndFavorite>,
+            curatedNames: List<String>,
+            defaultLimit: Int = DEFAULT_QUICK_LIMIT
+        ): List<OsmAndFavorite> {
+            if (allFavorites.isEmpty()) return emptyList()
+            if (curatedNames.isEmpty()) return allFavorites.take(defaultLimit)
+            val byLower = allFavorites.associateBy { it.name.trim().lowercase() }
+            val resolved = curatedNames.mapNotNull { name -> byLower[name.trim().lowercase()] }
+            return if (resolved.isNotEmpty()) resolved else allFavorites.take(defaultLimit)
+        }
+
+        fun replaceQuickSlot(currentSlots: List<String>, oldName: String, newName: String): List<String> {
+            val cleanedNew = newName.trim()
+            if (cleanedNew.isEmpty()) return currentSlots
+            val oldIdx = currentSlots.indexOfFirst { it.equals(oldName, ignoreCase = true) }
+            val withoutNew = currentSlots.filterNot { it.equals(cleanedNew, ignoreCase = true) }
+            if (oldIdx < 0) return withoutNew + cleanedNew
+            val adjustedIdx = oldIdx.coerceAtMost(withoutNew.size)
+            val result = mutableListOf<String>()
+            var inserted = false
+            withoutNew.forEachIndexed { idx, existing ->
+                if (existing.equals(oldName, ignoreCase = true)) {
+                    result += cleanedNew
+                    inserted = true
+                } else {
+                    if (!inserted && idx == adjustedIdx && withoutNew.none { it.equals(oldName, ignoreCase = true) }) {
+                        result += cleanedNew
+                        inserted = true
+                    }
+                    result += existing
+                }
+            }
+            if (!inserted) result += cleanedNew
+            return result.distinctBy { it.lowercase() }
+        }
+
+        fun pinToFront(currentSlots: List<String>, name: String): List<String> {
+            val cleaned = name.trim()
+            if (cleaned.isEmpty()) return currentSlots
+            return listOf(cleaned) + currentSlots.filterNot { it.equals(cleaned, ignoreCase = true) }
+        }
+
+        fun removeQuickSlot(currentSlots: List<String>, name: String): List<String> =
+            currentSlots.filterNot { it.equals(name, ignoreCase = true) }
+
         private val WPT_REGEX = Regex(
             """<wpt\b([^>]+)>(.*?)</wpt>""",
             setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)

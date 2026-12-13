@@ -85,6 +85,15 @@ object ConfirmationPolicy {
                 !modelImmediate
             }
 
+            AssistantTools.TOOL_SEND_MESSAGE_WITH_APP -> {
+                val service = toolCall.args["service"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                if (service.contains("telegram") && options.telegramAutoRun) return false
+                if (!service.contains("telegram") && options.targetAppAutoRun) return false
+                val modelImmediate = toolCall.args["send_immediately"]
+                    ?.jsonPrimitive?.booleanOrNull ?: false
+                !modelImmediate
+            }
+
             AssistantTools.TOOL_PORTER_ACTION -> {
                 if (options.porterAutoRun) return false
                 val action = toolCall.args["action"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -98,6 +107,11 @@ object ConfirmationPolicy {
 
             AssistantTools.TOOL_NAVIGATE_OSMAND,
             AssistantTools.TOOL_CONTROL_OSMAND -> !options.osmandAutoRun
+
+            AssistantTools.TOOL_NAVIGATE_WITH_APP -> {
+                val appName = toolCall.args["app_name"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                if (appName.contains("osmand")) !options.osmandAutoRun else !options.targetAppAutoRun
+            }
 
             AssistantTools.TOOL_OPEN_APP,
             AssistantTools.TOOL_RUN_CUSTOM_APP_ACTION -> !options.targetAppAutoRun
@@ -121,6 +135,17 @@ object ConfirmationPolicy {
                     toolCall = toolCall,
                     summary = "Telegram → $recipient: \"$message\"",
                     confirmationPrompt = "Send \"$message\" to $recipient on Telegram? Say yes to confirm or no to cancel."
+                )
+            }
+
+            AssistantTools.TOOL_SEND_MESSAGE_WITH_APP -> {
+                val recipient = toolCall.args["recipient"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val message = toolCall.args["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val service = toolCall.args["service"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "messaging app" }
+                PendingAction(
+                    toolCall = toolCall,
+                    summary = "$service → $recipient: \"$message\"",
+                    confirmationPrompt = "Send \"$message\" to $recipient via $service? Say yes to confirm or no to cancel."
                 )
             }
 
@@ -152,6 +177,16 @@ object ConfirmationPolicy {
                     toolCall = toolCall,
                     summary = "OsmAnd → Navigate to $dest",
                     confirmationPrompt = "Start OsmAnd navigation to $dest? Say yes to confirm or no to cancel."
+                )
+            }
+
+            AssistantTools.TOOL_NAVIGATE_WITH_APP -> {
+                val dest = toolCall.args["destination"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val appName = toolCall.args["app_name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "navigation app" }
+                PendingAction(
+                    toolCall = toolCall,
+                    summary = "$appName → Navigate to $dest",
+                    confirmationPrompt = "Start $appName navigation to $dest? Say yes to confirm or no to cancel."
                 )
             }
 

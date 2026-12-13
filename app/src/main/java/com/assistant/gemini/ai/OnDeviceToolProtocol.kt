@@ -41,11 +41,11 @@ object OnDeviceToolProtocol {
         RegexOption.IGNORE_CASE
     )
     private val OSMAND_NAV_REGEX = Regex(
-        """\b(navigate|navigation|directions?|route\s+to|drive\s+to|take\s+me\s+to|osmand|osm\s*and|stop\s+nav\w*|cancel\s+nav\w*)\b""",
+        """\b(navigate|navigation|directions?|route\s+to|drive\s+to|take\s+me\s+to|osmand|osm\s*and|google\s+maps?|waze|organic\s+maps?|magic\s+earth|stop\s+nav\w*|cancel\s+nav\w*)\b""",
         RegexOption.IGNORE_CASE
     )
     private val TELEGRAM_REGEX = Regex(
-        """\b(telegram|text\s+\w+|send\s+a?\s*message|message\s+\w+)\b""",
+        """\b(telegram|whatsapp|whats\s*app|signal|sms|google\s+messages?|text\s+\w+|send\s+a?\s*message|message\s+\w+)\b""",
         RegexOption.IGNORE_CASE
     )
     private val TASKER_REGEX = Regex(
@@ -82,12 +82,16 @@ object OnDeviceToolProtocol {
             """- toggle_flashlight: {"enabled": true|false}""",
         AssistantTools.TOOL_OPEN_APP to
             """- open_app: {"app_name": "<app name>"}""",
+        AssistantTools.TOOL_NAVIGATE_WITH_APP to
+            """- navigate_with_app: {"destination": "<favorite or place>", "app_name": "OsmAnd+|Google Maps|Waze", "profile": "car|pedestrian|bicycle|motorcycle"}""",
         AssistantTools.TOOL_NAVIGATE_OSMAND to
             """- navigate_osmand: {"destination": "<favorite or place>", "profile": "car|pedestrian|bicycle|motorcycle"}""",
         AssistantTools.TOOL_LIST_OSMAND_FAVORITES to
             """- list_osmand_favorites: {"query": "<optional filter>"}""",
         AssistantTools.TOOL_CONTROL_OSMAND to
             """- control_osmand: {"action": "stop|pause|resume|mute|unmute"}""",
+        AssistantTools.TOOL_SEND_MESSAGE_WITH_APP to
+            """- send_message_with_app: {"recipient": "<name>", "message": "<text>", "service": "Telegram|SMS|WhatsApp|Signal", "send_immediately": false}""",
         AssistantTools.TOOL_SEND_TELEGRAM to
             """- send_telegram_message: {"recipient": "<name>", "message": "<text>", "send_immediately": false}""",
         AssistantTools.TOOL_LIST_TASKER_TASKS to
@@ -145,11 +149,13 @@ object OnDeviceToolProtocol {
             tools += AssistantTools.TOOL_TOGGLE_FLASHLIGHT
         }
         if (OSMAND_NAV_REGEX.containsMatchIn(text)) {
+            tools += AssistantTools.TOOL_NAVIGATE_WITH_APP
             tools += AssistantTools.TOOL_NAVIGATE_OSMAND
             tools += AssistantTools.TOOL_LIST_OSMAND_FAVORITES
             tools += AssistantTools.TOOL_CONTROL_OSMAND
         }
         if (TELEGRAM_REGEX.containsMatchIn(text)) {
+            tools += AssistantTools.TOOL_SEND_MESSAGE_WITH_APP
             tools += AssistantTools.TOOL_SEND_TELEGRAM
         }
         if (TASKER_REGEX.containsMatchIn(text)) {

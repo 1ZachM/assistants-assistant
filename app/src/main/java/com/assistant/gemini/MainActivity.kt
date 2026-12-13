@@ -147,8 +147,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onRequestMicAndListen = { ensureAudioPermissionAndListen() },
                     onStopListening = {
-                        app.speechManager.cancel()
-                        WakeWordForegroundService.resumeAfterActiveSession()
+                        app.voiceController.killActiveSession()
                     },
                     onHandleTurnOutcome = { outcome ->
                         handleTurnOutcome(outcome)
@@ -274,30 +273,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleTurnOutcome(outcome: TurnOutcome) {
-        when (outcome.followUpMode) {
-            TurnFollowUpMode.AWAIT_CONFIRMATION -> {
-                if (isActivityResumed) {
-                    ensureAudioPermissionAndListen(isFollowUp = false, followUpTimeoutSec = 0)
-                } else {
-                    WakeWordForegroundService.resumeAfterActiveSession()
-                }
-            }
-
-            TurnFollowUpMode.CONVERSATION_FOLLOW_UP -> {
-                if (isActivityResumed) {
-                    ensureAudioPermissionAndListen(
-                        isFollowUp = true,
-                        followUpTimeoutSec = outcome.timeoutSec
-                    )
-                } else {
-                    WakeWordForegroundService.resumeAfterActiveSession()
-                }
-            }
-
-            TurnFollowUpMode.NONE -> {
-                WakeWordForegroundService.resumeAfterActiveSession()
-            }
-        }
+        app.voiceController.handleTurnOutcome(outcome)
     }
 
     private fun handleWakeWordToggle(enabled: Boolean) {
@@ -412,25 +388,10 @@ class MainActivity : ComponentActivity() {
         isFollowUp: Boolean,
         followUpTimeoutSec: Int
     ) {
-        app.speechManager.startListening(
-            onResult = { transcript ->
-                lifecycleScope.launch {
-                    try {
-                        val outcome = app.orchestrator.handleUserInput(transcript)
-                        handleTurnOutcome(outcome)
-                    } catch (e: Exception) {
-                        WakeWordForegroundService.resumeAfterActiveSession()
-                    }
-                }
-            },
-            onError = {
-                WakeWordForegroundService.resumeAfterActiveSession()
-            },
-            onSilentTimeout = {
-                WakeWordForegroundService.resumeAfterActiveSession()
-            },
+        app.voiceController.startVoiceCapture(
             isFollowUp = isFollowUp,
-            followUpTimeoutSec = followUpTimeoutSec
+            followUpTimeoutSec = followUpTimeoutSec,
+            source = "main_activity"
         )
     }
 }

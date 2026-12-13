@@ -19,6 +19,16 @@ object TriggerCoordinator {
         if (preferences.triggerHapticFeedback) {
             vibrateBrief(context)
         }
+        val app = context.applicationContext as? com.assistant.gemini.AssistantApp
+        if (preferences.backgroundVoiceNoFocusSteal && app != null) {
+            app.ttsManager.stop()
+            app.voiceController.startVoiceCapture(
+                isFollowUp = false,
+                followUpTimeoutSec = 0,
+                source = source
+            )
+            return
+        }
         val intent = Intent(context, MainActivity::class.java).apply {
             action = ACTION_TRIGGER_VOICE
             putExtra(EXTRA_TRIGGER_SOURCE, source)
@@ -44,6 +54,11 @@ object TriggerCoordinator {
         }
         if (preferences.triggerHapticFeedback) {
             vibrateBrief(context)
+        }
+        val app = context.applicationContext as? com.assistant.gemini.AssistantApp
+        if (preferences.backgroundVoiceNoFocusSteal && app != null) {
+            app.voiceController.runCommandInBackground(command = cleaned, source = source)
+            return
         }
         val intent = Intent(context, MainActivity::class.java).apply {
             action = ACTION_RUN_COMMAND

@@ -75,7 +75,8 @@ object ConversationFlowPolicy {
         timeoutSec: Int,
         userTranscript: String,
         executedToolNames: List<String>,
-        hadError: Boolean
+        hadError: Boolean,
+        allowBackgroundOverlayFollowUp: Boolean = false
     ): TurnOutcome {
         val isContinuous = timeoutSec == com.assistant.gemini.data.AppPreferences.CONVERSATION_TIMEOUT_CONTINUOUS
         if (!conversationModeEnabled || (!isContinuous && timeoutSec <= 0)) {
@@ -87,8 +88,9 @@ object ConversationFlowPolicy {
         if (isConversationEndUtterance(userTranscript)) {
             return TurnOutcome(TurnFollowUpMode.NONE)
         }
-        // Avoid stealing focus back if the assistant just launched another foreground app
-        if (executedToolNames.any { it in EXTERNAL_APP_LAUNCH_TOOLS }) {
+        // Only suppress follow-up after launching an external app when legacy foreground-only mode is active;
+        // in background overlay mode the mic stays alive quietly in the camera-cutout pill without stealing focus!
+        if (!allowBackgroundOverlayFollowUp && executedToolNames.any { it in EXTERNAL_APP_LAUNCH_TOOLS }) {
             return TurnOutcome(TurnFollowUpMode.NONE)
         }
         return TurnOutcome(

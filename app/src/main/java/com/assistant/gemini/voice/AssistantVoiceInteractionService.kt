@@ -41,16 +41,21 @@ class AssistantVoiceInteractionSession(private val serviceContext: Context) :
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         AppLogger.info("DefaultAssist", "System Digital Assistant gesture triggered (flags=$showFlags).")
-        val launchIntent = Intent(serviceContext, MainActivity::class.java).apply {
-            action = TriggerCoordinator.ACTION_TRIGGER_VOICE
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val app = serviceContext.applicationContext as? com.assistant.gemini.AssistantApp
+        if (app != null) {
+            TriggerCoordinator.fireVoiceTrigger(
+                context = serviceContext,
+                preferences = app.preferences,
+                source = "default_assist_gesture"
+            )
+        } else {
+            val launchIntent = Intent(serviceContext, MainActivity::class.java).apply {
+                action = TriggerCoordinator.ACTION_TRIGGER_VOICE
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            runCatching { serviceContext.startActivity(launchIntent) }
         }
-        runCatching {
-            serviceContext.startActivity(launchIntent)
-        }.onFailure { err ->
-            AppLogger.error("DefaultAssist", "Failed to launch MainActivity from assist session.", err)
-        }
-        // Close the transparent VoiceInteractionSession overlay immediately so MainActivity takes focus cleanly
+        // Close the transparent VoiceInteractionSession overlay immediately so underlying app keeps focus
         finish()
     }
 }

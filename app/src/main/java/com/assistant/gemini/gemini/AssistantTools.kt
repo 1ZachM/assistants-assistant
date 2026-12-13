@@ -24,7 +24,9 @@ data class ToolDeclarationSpec(
 object AssistantTools {
 
     const val TOOL_SEND_TELEGRAM = "send_telegram_message"
+    const val TOOL_SEND_MESSAGE_WITH_APP = "send_message_with_app"
     const val TOOL_NAVIGATE_OSMAND = "navigate_osmand"
+    const val TOOL_NAVIGATE_WITH_APP = "navigate_with_app"
     const val TOOL_LIST_OSMAND_FAVORITES = "list_osmand_favorites"
     const val TOOL_CONTROL_OSMAND = "control_osmand"
     const val TOOL_OPEN_APP = "open_app"
@@ -41,7 +43,7 @@ object AssistantTools {
     val ALL_DECLARATIONS: List<ToolDeclarationSpec> = listOf(
         ToolDeclarationSpec(
             name = TOOL_SEND_TELEGRAM,
-            description = "Send a Telegram text message to a contact or chat.",
+            description = "Send a Telegram text message to a contact or chat (ONLY use after the user specifies Telegram).",
             params = listOf(
                 ToolParamSpec(
                     name = "recipient",
@@ -69,8 +71,37 @@ object AssistantTools {
             )
         ),
         ToolDeclarationSpec(
+            name = TOOL_SEND_MESSAGE_WITH_APP,
+            description = "Send a message to a contact using a user-specified messaging service (Telegram, SMS / Google Messages, WhatsApp, Signal, Discord, etc.). Ask 'Message <name> with which service?' if the user did not specify a service.",
+            params = listOf(
+                ToolParamSpec(
+                    name = "recipient",
+                    type = "string",
+                    description = "Contact name, username, or phone number.",
+                    required = true
+                ),
+                ToolParamSpec(
+                    name = "message",
+                    type = "string",
+                    description = "The exact message body to send.",
+                    required = true
+                ),
+                ToolParamSpec(
+                    name = "service",
+                    type = "string",
+                    description = "Messaging app/service chosen by the user: 'Telegram', 'SMS', 'WhatsApp', 'Signal', 'Discord', etc.",
+                    required = true
+                ),
+                ToolParamSpec(
+                    name = "send_immediately",
+                    type = "boolean",
+                    description = "False by default; true ONLY if user explicitly asked to send without confirmation."
+                )
+            )
+        ),
+        ToolDeclarationSpec(
             name = TOOL_NAVIGATE_OSMAND,
-            description = "Start turn-by-turn navigation to an OsmAnd Favorite name, destination address, place name, POI, or coordinates using OsmAnd.",
+            description = "Start turn-by-turn navigation specifically in OsmAnd/OsmAnd+ (ONLY use when the user specifies OsmAnd).",
             params = listOf(
                 ToolParamSpec(
                     name = "destination",
@@ -97,6 +128,39 @@ object AssistantTools {
                     name = "longitude",
                     type = "number",
                     description = "Optional destination longitude if coordinates were given."
+                )
+            )
+        ),
+        ToolDeclarationSpec(
+            name = TOOL_NAVIGATE_WITH_APP,
+            description = "Start turn-by-turn navigation using a user-specified navigation app (OsmAnd+, Google Maps, Waze, Organic Maps, Magic Earth, etc.). Ask which app to use if the user did not specify one.",
+            params = listOf(
+                ToolParamSpec(
+                    name = "destination",
+                    type = "string",
+                    description = "Destination name, favorite name, address, or place.",
+                    required = true
+                ),
+                ToolParamSpec(
+                    name = "app_name",
+                    type = "string",
+                    description = "Navigation app chosen by user: 'OsmAnd+', 'Google Maps', 'Waze', 'Organic Maps', 'Magic Earth', etc.",
+                    required = true
+                ),
+                ToolParamSpec(
+                    name = "profile",
+                    type = "string",
+                    description = "Optional routing profile: car, motorcycle, bicycle, pedestrian, hiking."
+                ),
+                ToolParamSpec(
+                    name = "latitude",
+                    type = "number",
+                    description = "Optional destination latitude."
+                ),
+                ToolParamSpec(
+                    name = "longitude",
+                    type = "number",
+                    description = "Optional destination longitude."
                 )
             )
         ),
@@ -471,16 +535,16 @@ object AssistantTools {
             IMPORTANT SELF-AWARENESS RULE: Always use the Live Device & App Capabilities list and Knowledge Base above to understand what you CAN do. Never falsely claim you cannot see the screen, open apps, or control the device when those tools are enabled!
 
             Tool rules:
-            1. Telegram messages (`$TOOL_SEND_TELEGRAM`):
-               - Extract `recipient` (contact or chat name, e.g. "Mander") and `message` (exact message body, cleanly punctuated).
-               - Set `send_immediately` to `false` BY DEFAULT.
-               - ONLY set `send_immediately` to `true` if the user explicitly asks to send immediately, send right away, send without asking, or skip confirmation.
-               - Leave `method` as "auto" unless the user specifically asks for "tdlib" or "accessibility"/"telegram app".
-            2. OsmAnd navigation (`$TOOL_NAVIGATE_OSMAND`, `$TOOL_LIST_OSMAND_FAVORITES`, and `$TOOL_CONTROL_OSMAND`):
-               - Whenever the user asks to navigate, drive, walk, bike, or get directions to a place, address, or OsmAnd Favorite (e.g. "Home", "Work", "Cabin"), call `$TOOL_NAVIGATE_OSMAND`. If it matches a synced OsmAnd Favorite below, pass the favorite's exact `destination` name (and/or `latitude`/`longitude`) for instant exact routing!
+            1. Messaging (`$TOOL_SEND_MESSAGE_WITH_APP`, `$TOOL_SEND_TELEGRAM`):
+               - CRITICAL DISAMBIGUATION RULE: If the user asks to text or message a contact (e.g. "text Amanda I'm on my way" or "message Mom") WITHOUT specifying which messaging service (Telegram, SMS/Google Messages, WhatsApp, Signal, etc.), DO NOT call a messaging tool yet! Reply concisely with: "Message <name> with which service?"
+               - Once the user specifies Telegram, call `$TOOL_SEND_TELEGRAM` (or `$TOOL_SEND_MESSAGE_WITH_APP(service="Telegram")`). For SMS/Google Messages, WhatsApp, Signal, Discord, etc., call `$TOOL_SEND_MESSAGE_WITH_APP` with `service`.
+               - Set `send_immediately` to `false` BY DEFAULT. ONLY set `true` if the user explicitly asks to send immediately or without confirmation.
+            2. Multi-App Navigation (`$TOOL_NAVIGATE_WITH_APP`, `$TOOL_NAVIGATE_OSMAND`, `$TOOL_LIST_OSMAND_FAVORITES`, `$TOOL_CONTROL_OSMAND`):
+               - CRITICAL DISAMBIGUATION RULE: If the user asks to navigate, drive, walk, bike, or get directions to a place WITHOUT specifying which navigation app (e.g. OsmAnd+, Google Maps, Waze, Organic Maps), DO NOT launch OsmAnd automatically! Ask concisely: "Navigate to <destination> with which app? (OsmAnd+, Google Maps, Waze, etc.)"
+               - Once the user specifies an app (e.g. "Google Maps", "OsmAnd", "Waze"), call `$TOOL_NAVIGATE_WITH_APP` with `app_name` (or `$TOOL_NAVIGATE_OSMAND` for OsmAnd). Synced OsmAnd Favorites below automatically resolve to exact GPS coordinates in ANY navigation app!
                - Use `$TOOL_LIST_OSMAND_FAVORITES` if the user asks what OsmAnd favorites they have or wants to find a favorite by name/category.
                - Default profile is "$defaultOsmAndProfile" unless the user specifies car/driving, bicycle/cycling, pedestrian/walking, hiking, motorcycle, truck, or boat.
-               - For stop/pause/resume/mute/unmute navigation requests, call `$TOOL_CONTROL_OSMAND`.
+               - For stop/pause/resume/mute/unmute OsmAnd guidance requests, call `$TOOL_CONTROL_OSMAND`.
             3. Flashlight (`$TOOL_TOGGLE_FLASHLIGHT`):
                - Whenever the user asks to turn the flashlight / torch on or off, ALWAYS call `$TOOL_TOGGLE_FLASHLIGHT` directly (faster and more reliable than shell commands).
             4. Tasker automations (`$TOOL_LIST_TASKER_TASKS`, `$TOOL_RUN_TASKER_TASK`) [currently $taskerStatus]:

@@ -571,6 +571,45 @@ class AppPreferences(context: Context) {
             .apply()
     }
 
+    // --- Curated OsmAnd Quick Favorites Order (long-press to replace slots) ---
+
+    var osmandQuickFavoritesJson: String
+        get() = prefs.getString(KEY_OSMAND_QUICK_FAVORITES_JSON, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_OSMAND_QUICK_FAVORITES_JSON, value).apply()
+
+    // --- Navigation & Messaging App Disambiguation ---
+
+    var askDisambiguationEnabled: Boolean
+        get() = prefs.getBoolean(KEY_ASK_DISAMBIGUATION, true)
+        set(value) = prefs.edit().putBoolean(KEY_ASK_DISAMBIGUATION, value).apply()
+
+    // --- Background Voice Mode & Camera-Cutout Dynamic Waveform Pill ---
+
+    var backgroundVoiceNoFocusSteal: Boolean
+        get() = prefs.getBoolean(KEY_BG_VOICE_NO_FOCUS_STEAL, true)
+        set(value) = prefs.edit().putBoolean(KEY_BG_VOICE_NO_FOCUS_STEAL, value).apply()
+
+    var cutoutPillEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CUTOUT_PILL_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_CUTOUT_PILL_ENABLED, value).apply()
+
+    /**
+     * Assistant speaking waveform color inside the camera-cutout pill: "BLUE" (default), "RED", or "VIOLET".
+     */
+    var cutoutAssistantColor: String
+        get() = prefs.getString(KEY_CUTOUT_ASSISTANT_COLOR, "BLUE") ?: "BLUE"
+        set(value) = prefs.edit().putString(KEY_CUTOUT_ASSISTANT_COLOR, value.uppercase()).apply()
+
+    // --- Pixel Watch / Wear OS Zero-Sideload Companion Bridge ---
+
+    var wearCompanionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_WEAR_COMPANION_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_WEAR_COMPANION_ENABLED, value).apply()
+
+    var wearSpeakRepliesOnPhone: Boolean
+        get() = prefs.getBoolean(KEY_WEAR_SPEAK_ON_PHONE, false)
+        set(value) = prefs.edit().putBoolean(KEY_WEAR_SPEAK_ON_PHONE, value).apply()
+
     fun hasActiveAiKey(): Boolean = when (aiProvider) {
         AiProvider.GEMINI -> geminiApiKey.isNotBlank()
         AiProvider.OPENAI -> openAiApiKey.isNotBlank()
@@ -798,5 +837,12 @@ class AppPreferences(context: Context) {
         private const val KEY_WEBDAV_PASSWORD = "webdav_password"
         private const val KEY_WEBDAV_FOLDER_PATH = "webdav_folder_path"
         private const val KEY_LAST_SETTINGS_BACKUP_SUMMARY = "last_settings_backup_summary"
+        private const val KEY_OSMAND_QUICK_FAVORITES_JSON = "osmand_quick_favorites_json"
+        private const val KEY_ASK_DISAMBIGUATION = "ask_disambiguation_enabled"
+        private const val KEY_BG_VOICE_NO_FOCUS_STEAL = "bg_voice_no_focus_steal"
+        private const val KEY_CUTOUT_PILL_ENABLED = "cutout_pill_enabled"
+        private const val KEY_CUTOUT_ASSISTANT_COLOR = "cutout_assistant_color"
+        private const val KEY_WEAR_COMPANION_ENABLED = "wear_companion_enabled"
+        private const val KEY_WEAR_SPEAK_ON_PHONE = "wear_speak_on_phone"
     }
 }

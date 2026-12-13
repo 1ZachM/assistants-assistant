@@ -48,6 +48,7 @@ class AssistantOrchestrator(
     private val memoryRepository: com.assistant.gemini.memory.MemoryRepository? = null,
     private val osmAndFavoritesRepository: com.assistant.gemini.navigation.OsmAndFavoritesRepository? = null,
     private val knowledgeBaseManager: com.assistant.gemini.memory.KnowledgeBaseManager? = null,
+    private val multiAppRouter: com.assistant.gemini.navigation.MultiAppRouter? = null,
     private val isOsmAndInstalled: () -> Boolean = { false },
     private val isTdLibReady: () -> Boolean = { false }
 ) {
@@ -55,12 +56,14 @@ class AssistantOrchestrator(
     private val backgroundMemoryScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )
+    @Volatile
+    private var currentTurnSpeakOverride: Boolean? = null
 
     private val _entries = MutableStateFlow<List<ChatEntry>>(
         listOf(
             ChatEntry(
                 role = ChatRole.ASSISTANT,
-                text = "Ready. Tap the mic, use your trigger button, or say your wake phrase (e.g. \"okay Friday\"). Try Telegram, OsmAnd, Tasker tasks, Porter controls, flashlight, or ask me to remember a preference."
+                text = "Ready. Tap the mic, use your trigger button, or say your wake phrase (e.g. \"okay Friday\"). Try Telegram, OsmAnd, Google Maps, Tasker tasks, Porter controls, flashlight, or ask me to remember a preference."
             )
         )
     )
@@ -69,56 +72,119 @@ class AssistantOrchestrator(
     private val _pendingAction = MutableStateFlow<PendingAction?>(null)
     val pendingAction: StateFlow<PendingAction?> = _pendingAction.asStateFlow()
 
+    private val _pendingDisambiguation = MutableStateFlow<PendingDisambiguation?>(null)
+    val pendingDisambiguation: StateFlow<PendingDisambiguation?> = _pendingDisambiguation.asStateFlow()
+
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
-    suspend fun handleUserInput(transcript: String): TurnOutcome {
+    suspend fun handleUserInput(transcript: String, speakOverride: Boolean? = null): TurnOutcome {
         val cleaned = transcript.trim()
         if (cleaned.isEmpty()) return TurnOutcome(TurnFollowUpMode.NONE)
 
-        appendEntry(ChatEntry(role = ChatRole.USER, text = cleaned))
+        val previousOverride = currentTurnSpeakOverride
+        currentTurnSpeakOverride = speakOverride
+        try {
+            appendEntry(ChatEntry(role = ChatRole.USER, text = cleaned))
 
-        // 1. Check if we are currently waiting for Yes/No confirmation
-        val pending = _pendingAction.value
-        if (pending != null) {
-            return when (ConfirmationPolicy.parseConfirmationResponse(cleaned)) {
-                ConfirmationDecision.APPROVE -> {
-                    executePendingActionInternal(pending)
-                    ConversationFlowPolicy.shouldReopenForFollowUp(
-                        conversationModeEnabled = preferences.conversationModeEnabled,
-                        timeoutSec = preferences.conversationFollowUpTimeoutSec,
-                        userTranscript = cleaned,
-                        executedToolNames = listOf(pending.toolCall.name),
-                        hadError = false
-                    )
-                }
-
-                ConfirmationDecision.CANCEL -> {
-                    _pendingAction.value = null
-                    dropDanglingPendingToolCall()
-                    val msg = "Okay, cancelled."
-                    appendEntry(ChatEntry(role = ChatRole.ASSISTANT, text = msg))
-                    speakIfEnabled(msg)
-                    TurnOutcome(TurnFollowUpMode.NONE)
-                }
-
-                ConfirmationDecision.OTHER -> {
-                    _pendingAction.value = null
-                    dropDanglingPendingToolCall()
-                    appendEntry(
-                        ChatEntry(
-                            role = ChatRole.TOOL,
-                            text = "Replacing previous pending action with new instruction...",
-                            badge = "Updated"
+            // 1. Check if we are currently waiting for Yes/No confirmation
+            val pending = _pendingAction.value
+            if (pending != null) {
+                return when (ConfirmationPolicy.parseConfirmationResponse(cleaned)) {
+                    ConfirmationDecision.APPROVE -> {
+                        executePendingActionInternal(pending)
+                        ConversationFlowPolicy.shouldReopenForFollowUp(
+                            conversationModeEnabled = preferences.conversationModeEnabled,
+                            timeoutSec = preferences.conversationFollowUpTimeoutSec,
+                            userTranscript = cleaned,
+                            executedToolNames = listOf(pending.toolCall.name),
+                            hadError = false,
+                            allowBackgroundOverlayFollowUp = preferences.backgroundVoiceNoFocusSteal
                         )
-                    )
-                    processWithAi(cleaned)
+                    }
+
+                    ConfirmationDecision.CANCEL -> {
+                        _pendingAction.value = null
+                        dropDanglingPendingToolCall()
+                        val msg = "Okay, cancelled."
+                        appendEntry(ChatEntry(role = ChatRole.ASSISTANT, text = msg))
+                        speakIfEnabled(msg)
+                        TurnOutcome(TurnFollowUpMode.NONE)
+                    }
+
+                    ConfirmationDecision.OTHER -> {
+                        _pendingAction.value = null
+                        dropDanglingPendingToolCall()
+                        appendEntry(
+                            ChatEntry(
+                                role = ChatRole.TOOL,
+                                text = "Replacing previous pending action with new instruction...",
+                                badge = "Updated"
+                            )
+                        )
+                        processWithAi(cleaned)
+                    }
                 }
             }
-        }
 
-        // 2. Send to active AI provider (Gemini or OpenRouter)
-        return processWithAi(cleaned)
+            // 2. Check if we are waiting for a navigation app or messaging service choice
+            val disambig = _pendingDisambiguation.value
+            if (disambig != null) {
+                return when (val resolution = DisambiguationPolicy.resolveUserReply(cleaned, disambig)) {
+                    is DisambiguationResolution.ExecuteTool -> {
+                        _pendingDisambiguation.value = null
+                        conversationHistory.add(AiTurn.User(cleaned))
+                        handleToolCalls(
+                            calls = listOf(resolution.toolCall),
+                            spokenText = null,
+                            originalUtterance = cleaned,
+                            remainingHops = 2,
+                            executedTools = mutableListOf(),
+                            allowDisambiguation = false
+                        )
+                    }
+
+                    is DisambiguationResolution.AskMessageBody -> {
+                        _pendingDisambiguation.value = null
+                        conversationHistory.add(AiTurn.User("Use ${resolution.service} to message ${resolution.recipient}"))
+                        val askBody = "What should I say to ${resolution.recipient} on ${resolution.service}?"
+                        conversationHistory.add(AiTurn.AssistantText(askBody))
+                        appendEntry(ChatEntry(role = ChatRole.ASSISTANT, text = askBody))
+                        speakIfEnabled(askBody)
+                        TurnOutcome(
+                            followUpMode = TurnFollowUpMode.CONVERSATION_FOLLOW_UP,
+                            timeoutSec = resolveQuickReplyTimeout()
+                        )
+                    }
+
+                    is DisambiguationResolution.Cancelled -> {
+                        _pendingDisambiguation.value = null
+                        appendEntry(ChatEntry(role = ChatRole.ASSISTANT, text = resolution.reply))
+                        speakIfEnabled(resolution.reply)
+                        TurnOutcome(TurnFollowUpMode.NONE)
+                    }
+
+                    DisambiguationResolution.UnrelatedNewTurn -> {
+                        _pendingDisambiguation.value = null
+                        processWithAi(cleaned)
+                    }
+                }
+            }
+
+            // 3. Send to active AI provider
+            return processWithAi(cleaned)
+        } finally {
+            currentTurnSpeakOverride = previousOverride
+        }
+    }
+
+    private fun resolveQuickReplyTimeout(): Int {
+        val configured = preferences.conversationFollowUpTimeoutSec
+        return when {
+            configured == AppPreferences.CONVERSATION_TIMEOUT_CONTINUOUS -> configured
+            configured >= 15 -> configured
+            else -> 15
+        }
     }
 
     suspend fun confirmPendingAction() {
@@ -127,8 +193,9 @@ class AssistantOrchestrator(
     }
 
     suspend fun cancelPendingAction() {
-        if (_pendingAction.value == null) return
+        if (_pendingAction.value == null && _pendingDisambiguation.value == null) return
         _pendingAction.value = null
+        _pendingDisambiguation.value = null
         dropDanglingPendingToolCall()
         val msg = "Cancelled."
         appendEntry(ChatEntry(role = ChatRole.ASSISTANT, text = msg))
@@ -160,6 +227,7 @@ class AssistantOrchestrator(
     fun clearHistory() {
         conversationHistory.clear()
         _pendingAction.value = null
+        _pendingDisambiguation.value = null
         _entries.value = listOf(
             ChatEntry(
                 role = ChatRole.ASSISTANT,
@@ -320,7 +388,8 @@ class AssistantOrchestrator(
                     timeoutSec = preferences.conversationFollowUpTimeoutSec,
                     userTranscript = originalUtterance,
                     executedToolNames = executedTools,
-                    hadError = false
+                    hadError = false,
+                    allowBackgroundOverlayFollowUp = preferences.backgroundVoiceNoFocusSteal
                 )
             }
 
@@ -341,9 +410,47 @@ class AssistantOrchestrator(
         spokenText: String?,
         originalUtterance: String,
         remainingHops: Int,
-        executedTools: MutableList<String>
+        executedTools: MutableList<String>,
+        allowDisambiguation: Boolean = true
     ): TurnOutcome {
-        // Check if any call in this batch needs confirmation BEFORE committing AssistantToolCalls
+        // 0. Enforce navigation app / messaging service disambiguation BEFORE confirmation or execution!
+        if (allowDisambiguation && preferences.askDisambiguationEnabled) {
+            val recentUserText = conversationHistory
+                .filterIsInstance<AiTurn.User>()
+                .takeLast(2)
+                .joinToString(" ") { it.text }
+                .ifBlank { originalUtterance }
+            val installedNavs = multiAppRouter?.detectInstalledNavApps() ?: listOf("OsmAnd+", "Google Maps")
+            val installedMsgServices = multiAppRouter?.detectInstalledMessagingServices() ?: listOf("Telegram", "SMS")
+
+            val firstDisambig = calls.firstNotNullOfOrNull { call ->
+                DisambiguationPolicy.checkNeedsDisambiguation(
+                    enabled = true,
+                    toolCall = call,
+                    recentUserContext = recentUserText,
+                    installedNavApps = installedNavs,
+                    installedMessagingServices = installedMsgServices
+                )
+            }
+            if (firstDisambig != null) {
+                _pendingDisambiguation.value = firstDisambig
+                conversationHistory.add(AiTurn.AssistantText(firstDisambig.prompt))
+                appendEntry(
+                    ChatEntry(
+                        role = ChatRole.ASSISTANT,
+                        text = firstDisambig.prompt,
+                        badge = "Choose App"
+                    )
+                )
+                speakIfEnabled(firstDisambig.prompt)
+                return TurnOutcome(
+                    followUpMode = TurnFollowUpMode.CONVERSATION_FOLLOW_UP,
+                    timeoutSec = resolveQuickReplyTimeout()
+                )
+            }
+        }
+
+        // 1. Check if any call in this batch needs confirmation BEFORE committing AssistantToolCalls
         val firstNeedingConfirm = calls.firstOrNull { call ->
             ConfirmationPolicy.requiresConfirmation(
                 toolCall = call,
@@ -428,7 +535,8 @@ class AssistantOrchestrator(
             timeoutSec = preferences.conversationFollowUpTimeoutSec,
             userTranscript = originalUtterance,
             executedToolNames = executedTools,
-            hadError = hadToolError
+            hadError = hadToolError,
+            allowBackgroundOverlayFollowUp = preferences.backgroundVoiceNoFocusSteal
         )
     }
 
@@ -488,7 +596,8 @@ class AssistantOrchestrator(
     }
 
     private suspend fun speakIfEnabled(text: String) {
-        if (preferences.speakResponses) {
+        val shouldSpeak = currentTurnSpeakOverride ?: preferences.speakResponses
+        if (shouldSpeak) {
             ttsManager.speakAndAwait(text)
         }
     }

@@ -73,6 +73,13 @@ data class SettingsBackupPayload(
     val noseTouchAction: String = com.assistant.gemini.gesture.CameraGestureAction.PRIVACY_SHHH_MUTE.name,
     val fingersAnswerMultipleChoice: Boolean = true,
     val osmandFavoritesJson: String = "",
+    val osmandQuickFavoritesJson: String = "",
+    val askDisambiguationEnabled: Boolean = true,
+    val backgroundVoiceNoFocusSteal: Boolean = true,
+    val cutoutPillEnabled: Boolean = true,
+    val cutoutAssistantColor: String = "BLUE",
+    val wearCompanionEnabled: Boolean = false,
+    val wearSpeakRepliesOnPhone: Boolean = false,
     val floatingBubblesEnabled: Boolean = false,
     val enabledFloatingBubbles: Set<String> = AppPreferences.DEFAULT_FLOATING_BUBBLES,
     val taskerEnabled: Boolean = true,
@@ -175,6 +182,13 @@ class SettingsBackupManager(
             noseTouchAction = preferences.noseTouchAction.name,
             fingersAnswerMultipleChoice = preferences.fingersAnswerMultipleChoice,
             osmandFavoritesJson = preferences.osmandFavoritesJson,
+            osmandQuickFavoritesJson = preferences.osmandQuickFavoritesJson,
+            askDisambiguationEnabled = preferences.askDisambiguationEnabled,
+            backgroundVoiceNoFocusSteal = preferences.backgroundVoiceNoFocusSteal,
+            cutoutPillEnabled = preferences.cutoutPillEnabled,
+            cutoutAssistantColor = preferences.cutoutAssistantColor,
+            wearCompanionEnabled = preferences.wearCompanionEnabled,
+            wearSpeakRepliesOnPhone = preferences.wearSpeakRepliesOnPhone,
             floatingBubblesEnabled = preferences.floatingBubblesEnabled,
             enabledFloatingBubbles = preferences.enabledFloatingBubbles,
             taskerEnabled = preferences.taskerEnabled,
@@ -276,6 +290,15 @@ class SettingsBackupManager(
         if (p.osmandFavoritesJson.isNotBlank()) {
             preferences.osmandFavoritesJson = p.osmandFavoritesJson
         }
+        if (p.osmandQuickFavoritesJson.isNotBlank()) {
+            preferences.osmandQuickFavoritesJson = p.osmandQuickFavoritesJson
+        }
+        preferences.askDisambiguationEnabled = p.askDisambiguationEnabled
+        preferences.backgroundVoiceNoFocusSteal = p.backgroundVoiceNoFocusSteal
+        preferences.cutoutPillEnabled = p.cutoutPillEnabled
+        preferences.cutoutAssistantColor = p.cutoutAssistantColor
+        preferences.wearCompanionEnabled = p.wearCompanionEnabled
+        preferences.wearSpeakRepliesOnPhone = p.wearSpeakRepliesOnPhone
         preferences.floatingBubblesEnabled = p.floatingBubblesEnabled
         preferences.enabledFloatingBubbles = p.enabledFloatingBubbles
         preferences.taskerEnabled = p.taskerEnabled

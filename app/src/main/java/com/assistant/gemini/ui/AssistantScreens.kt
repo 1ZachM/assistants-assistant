@@ -1,8 +1,12 @@
 package com.assistant.gemini.ui
 
+import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +18,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -26,7 +31,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
@@ -828,6 +836,11 @@ private fun AssistantHomeTab(
 @Composable
 private fun ChatBubble(entry: ChatEntry) {
     val isUser = entry.role == ChatRole.USER
+    val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var justCopied by remember(entry.id) { mutableStateOf(false) }
+
     val containerColor = when (entry.role) {
         ChatRole.USER -> MaterialTheme.colorScheme.primaryContainer
         ChatRole.ASSISTANT -> MaterialTheme.colorScheme.surface
@@ -851,20 +864,59 @@ private fun ChatBubble(entry: ChatEntry) {
             modifier = Modifier.fillMaxWidth(if (isUser) 0.85f else 0.94f)
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
-                if (!entry.badge.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val headerLabel = entry.badge?.takeIf { it.isNotBlank() }
+                        ?: when (entry.role) {
+                            ChatRole.USER -> "You"
+                            ChatRole.ASSISTANT -> "Assistant"
+                            ChatRole.TOOL -> "Action"
+                            ChatRole.ERROR -> "Error"
+                        }
                     Text(
-                        text = entry.badge,
+                        text = headerLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = if (entry.role == ChatRole.ERROR) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
                         fontWeight = FontWeight.Bold
                     )
-                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (justCopied) "Copied ✓" else "Copy",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (justCopied) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            textColor.copy(alpha = 0.7f)
+                        },
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                clipboardManager.setText(AnnotatedString(entry.text))
+                                Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                                justCopied = true
+                                scope.launch {
+                                    kotlinx.coroutines.delay(1800L)
+                                    justCopied = false
+                                }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
                 }
-                Text(
-                    text = entry.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = textColor
-                )
+                Spacer(Modifier.height(4.dp))
+                SelectionContainer {
+                    Text(
+                        text = entry.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = textColor
+                    )
+                }
             }
         }
     }
@@ -2028,32 +2080,279 @@ private fun SettingsTab(
                     )
                 }
                 if (osmandFavorites.isNotEmpty()) {
-                    Text(
-                        text = "Synced Favorites (tap to navigate):",
-                        style = MaterialTheme.typography.labelMedium
-                    )
+                    val quickFavoriteNames by app.osmAndFavoritesRepository.quickFavoriteNames.collectAsState()
+                    val quickFavorites = remember(osmandFavorites, quickFavoriteNames) {
+                        com.assistant.gemini.navigation.OsmAndFavoritesRepository.resolveQuickFavorites(
+                            allFavorites = osmandFavorites,
+                            curatedNames = quickFavoriteNames
+                        )
+                    }
+                    var menuTargetFav by remember { mutableStateOf<com.assistant.gemini.navigation.OsmAndFavorite?>(null) }
+                    var replaceSlotFav by remember { mutableStateOf<com.assistant.gemini.navigation.OsmAndFavorite?>(null) }
+                    var showAddQuickSlotPicker by remember { mutableStateOf(false) }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Synced Favorites (tap to navigate · hold to replace):",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = { showAddQuickSlotPicker = true }) {
+                                Text("+ Pin", style = MaterialTheme.typography.labelSmall)
+                            }
+                            if (quickFavoriteNames.isNotEmpty()) {
+                                TextButton(
+                                    onClick = {
+                                        app.osmAndFavoritesRepository.resetQuickFavorites()
+                                        osmandFavNotice = "Reset Quick Favorites bar to default."
+                                    }
+                                ) {
+                                    Text("Reset", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        osmandFavorites.take(30).forEach { fav ->
-                            AssistChip(
-                                onClick = {
-                                    val res = app.osmAndController.navigateTo(
-                                        destination = fav.name,
-                                        profile = selectedProfile,
-                                        latitude = fav.latitude,
-                                        longitude = fav.longitude
+                        quickFavorites.forEach { fav ->
+                            @OptIn(ExperimentalFoundationApi::class)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.background,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .combinedClickable(
+                                        onClick = {
+                                            val res = app.osmAndController.navigateTo(
+                                                destination = fav.name,
+                                                profile = selectedProfile,
+                                                latitude = fav.latitude,
+                                                longitude = fav.longitude
+                                            )
+                                            osmandFavNotice = res.message
+                                        },
+                                        onLongClick = {
+                                            menuTargetFav = fav
+                                        }
                                     )
-                                    osmandFavNotice = res.message
-                                },
-                                label = {
-                                    Text(
-                                        if (fav.category.isNotBlank()) "${fav.name} (${fav.category})" else fav.name
-                                    )
-                                }
-                            )
+                            ) {
+                                Text(
+                                    text = if (fav.category.isNotBlank()) "${fav.name} (${fav.category})" else fav.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
                         }
+                    }
+
+                    // Long-press action menu for a Synced Favorite slot
+                    menuTargetFav?.let { target ->
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { menuTargetFav = null },
+                            title = { Text(target.name) },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (target.category.isNotBlank() || target.address.isNotBlank()) {
+                                        Text(
+                                            text = listOfNotNull(
+                                                target.category.takeIf { it.isNotBlank() },
+                                                target.address.takeIf { it.isNotBlank() }
+                                            ).joinToString(" · "),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Button(
+                                        onClick = {
+                                            menuTargetFav = null
+                                            replaceSlotFav = target
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Replace with Different Favorite...")
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val res = app.multiAppRouter.navigateWithApp(
+                                                    destination = target.name,
+                                                    appName = "Google Maps",
+                                                    profile = selectedProfile,
+                                                    latitude = target.latitude,
+                                                    longitude = target.longitude
+                                                )
+                                                osmandFavNotice = res.message
+                                                menuTargetFav = null
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("Google Maps", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val res = app.multiAppRouter.navigateWithApp(
+                                                    destination = target.name,
+                                                    appName = "OsmAnd+",
+                                                    profile = selectedProfile,
+                                                    latitude = target.latitude,
+                                                    longitude = target.longitude
+                                                )
+                                                osmandFavNotice = res.message
+                                                menuTargetFav = null
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text("OsmAnd+", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            app.osmAndFavoritesRepository.pinQuickFavoriteToFront(target.name)
+                                            osmandFavNotice = "Pinned '${target.name}' to the front."
+                                            menuTargetFav = null
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Pin to Front (First Slot)")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            app.osmAndFavoritesRepository.removeFromQuickFavorites(target.name)
+                                            osmandFavNotice = "Removed '${target.name}' from quick bar (still available to AI voice)."
+                                            menuTargetFav = null
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Remove from Quick Bar")
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            app.osmAndFavoritesRepository.remove(target.name)
+                                            osmandFavNotice = "Deleted '${target.name}' from synced favorites."
+                                            menuTargetFav = null
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Delete Favorite Permanently", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = { menuTargetFav = null }) {
+                                    Text("Close")
+                                }
+                            }
+                        )
+                    }
+
+                    // Searchable Favorite Picker for Replace or Pin New Slot
+                    if (replaceSlotFav != null || showAddQuickSlotPicker) {
+                        var favSearch by remember { mutableStateOf("") }
+                        val filtered = remember(osmandFavorites, favSearch) {
+                            if (favSearch.isBlank()) osmandFavorites
+                            else com.assistant.gemini.navigation.OsmAndFavoritesRepository.searchFavorites(favSearch, osmandFavorites)
+                        }
+                        val titleText = replaceSlotFav?.let { "Replace \"${it.name}\" With..." }
+                            ?: "Pin Favorite to Quick Bar"
+
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = {
+                                replaceSlotFav = null
+                                showAddQuickSlotPicker = false
+                            },
+                            title = { Text(titleText) },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = favSearch,
+                                        onValueChange = { favSearch = it },
+                                        label = { Text("Search ${osmandFavorites.size} synced favorites...") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 280.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (filtered.isEmpty()) {
+                                            Text(
+                                                "No favorites match \"$favSearch\".",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        } else {
+                                            filtered.take(80).forEach { candidate ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = MaterialTheme.colorScheme.background,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable {
+                                                            val old = replaceSlotFav
+                                                            if (old != null) {
+                                                                app.osmAndFavoritesRepository.replaceQuickFavoriteSlot(
+                                                                    oldName = old.name,
+                                                                    newName = candidate.name
+                                                                )
+                                                                osmandFavNotice = "Replaced '${old.name}' with '${candidate.name}'."
+                                                            } else {
+                                                                app.osmAndFavoritesRepository.addQuickFavorite(candidate.name)
+                                                                osmandFavNotice = "Pinned '${candidate.name}' to quick favorites."
+                                                            }
+                                                            replaceSlotFav = null
+                                                            showAddQuickSlotPicker = false
+                                                        }
+                                                ) {
+                                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                                        Text(
+                                                            text = candidate.name,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                        if (candidate.category.isNotBlank() || candidate.address.isNotBlank()) {
+                                                            Text(
+                                                                text = listOfNotNull(
+                                                                    candidate.category.takeIf { it.isNotBlank() },
+                                                                    candidate.address.takeIf { it.isNotBlank() }
+                                                                ).joinToString(" · "),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        replaceSlotFav = null
+                                        showAddQuickSlotPicker = false
+                                    }
+                                ) {
+                                    Text("Cancel")
+                                }
+                            }
+                        )
                     }
                 }
             }
@@ -2372,8 +2671,37 @@ private fun SettingsTab(
                         }
                     )
                 }
+
+                var askDisambiguation by remember { mutableStateOf(app.preferences.askDisambiguationEnabled) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Ask Which App for Navigation & Messaging")
+                        Text(
+                            "When you don't name an app (e.g. \"Navigate to Costco\" or \"Message Amanda\"), ask which nav app or messaging service to use first.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = askDisambiguation,
+                        onCheckedChange = {
+                            askDisambiguation = it
+                            app.preferences.askDisambiguationEnabled = it
+                        }
+                    )
+                }
             }
         }
+
+        // 8b. Pixel Watch 3 / Wear OS Zero-Sideload Bridge
+        WearCompanionCard(
+            app = app,
+            onOpenHelpTopic = onOpenHelpTopic
+        )
 
         // 9. Built-In Error Log & Bug Report System
         Box(

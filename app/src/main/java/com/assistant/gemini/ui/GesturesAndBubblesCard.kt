@@ -512,7 +512,116 @@ fun HandGesturesAndFloatingBubblesCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.background)
 
-            // 2. Movable Floating Bubbles Overlay
+            // 2. Background Voice Mode & Camera-Cutout Dynamic Waveform Pill
+            var bgNoFocusSteal by remember { mutableStateOf(app.preferences.backgroundVoiceNoFocusSteal) }
+            var cutoutPillEnabled by remember { mutableStateOf(app.preferences.cutoutPillEnabled) }
+            var assistantWaveColor by remember { mutableStateOf(app.preferences.cutoutAssistantColor) }
+            val overlayState by app.voiceController.overlayState.collectAsState()
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Camera-Cutout Voice Pill (Background Mode)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Wraps your front camera cutout with an oblong pill: gentle green waveform when listening to you, blue/red waveform when the assistant speaks, and an ✕ button to kill the session instantly — without stealing focus from your current app.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Run Voice in Background (Don't Steal Focus)", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "Wake word, bubble taps, gestures & follow-up listening stay in the background instead of pulling this app over other apps.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = bgNoFocusSteal,
+                        onCheckedChange = { checked ->
+                            bgNoFocusSteal = checked
+                            app.preferences.backgroundVoiceNoFocusSteal = checked
+                        }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Show Camera-Cutout Waveform Pill", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "Tap the pill to interrupt & speak; long-press to bring app forward; tap ✕ to kill.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = cutoutPillEnabled && canOverlay,
+                        onCheckedChange = { checked ->
+                            cutoutPillEnabled = checked
+                            app.preferences.cutoutPillEnabled = checked
+                            if (checked && !canOverlay) {
+                                FloatingBubbleOverlayService.openOverlayPermissionSettings(context)
+                            } else if (!checked) {
+                                com.assistant.gemini.overlay.CutoutVoiceOverlayService.hide(context)
+                            }
+                        }
+                    )
+                }
+
+                Text("Assistant Speaking Waveform Color", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("BLUE" to "Blue", "RED" to "Red", "VIOLET" to "Violet").forEach { (id, label) ->
+                        FilterChip(
+                            selected = assistantWaveColor.equals(id, ignoreCase = true),
+                            onClick = {
+                                assistantWaveColor = id
+                                app.preferences.cutoutAssistantColor = id
+                            },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!canOverlay) {
+                        Button(onClick = { FloatingBubbleOverlayService.openOverlayPermissionSettings(context) }) {
+                            Text("Grant Overlay Permission")
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                cutoutPillEnabled = true
+                                app.preferences.cutoutPillEnabled = true
+                                app.voiceController.togglePreviewPill()
+                            }
+                        ) {
+                            Text(if (overlayState.isPreview) "Hide Pill Preview" else "Preview Cutout Pill")
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.background)
+
+            // 3. Movable Floating Bubbles Overlay
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

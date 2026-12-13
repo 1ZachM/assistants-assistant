@@ -45,7 +45,8 @@ class ToolExecutor(
     private val installedAppsRepository: InstalledAppsRepository,
     private val memoryRepository: com.assistant.gemini.memory.MemoryRepository? = null,
     private val osmAndFavoritesRepository: com.assistant.gemini.navigation.OsmAndFavoritesRepository? = null,
-    private val knowledgeBaseManager: com.assistant.gemini.memory.KnowledgeBaseManager? = null
+    private val knowledgeBaseManager: com.assistant.gemini.memory.KnowledgeBaseManager? = null,
+    private val multiAppRouter: com.assistant.gemini.navigation.MultiAppRouter? = null
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -55,7 +56,9 @@ class ToolExecutor(
     suspend fun execute(toolCall: AiToolCall): ToolExecutionResult {
         return when (toolCall.name) {
             AssistantTools.TOOL_SEND_TELEGRAM -> executeSendTelegram(toolCall.args)
+            AssistantTools.TOOL_SEND_MESSAGE_WITH_APP -> executeSendMessageWithApp(toolCall.args)
             AssistantTools.TOOL_NAVIGATE_OSMAND -> executeNavigateOsmAnd(toolCall.args)
+            AssistantTools.TOOL_NAVIGATE_WITH_APP -> executeNavigateWithApp(toolCall.args)
             AssistantTools.TOOL_LIST_OSMAND_FAVORITES -> executeListOsmAndFavorites(toolCall.args)
             AssistantTools.TOOL_CONTROL_OSMAND -> executeControlOsmAnd(toolCall.args)
             AssistantTools.TOOL_OPEN_APP -> executeOpenApp(toolCall.args)
@@ -140,6 +143,61 @@ class ToolExecutor(
         )
     }
 
+    private suspend fun executeSendMessageWithApp(args: JsonObject): ToolExecutionResult {
+        val recipient = args["recipient"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val message = args["message"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val service = args["service"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+
+        if (recipient.isEmpty()) {
+            return ToolExecutionResult(
+                success = false,
+                spokenSummary = "Who would you like me to message?",
+                payload = buildJsonObject { put("error", "Missing recipient") }
+            )
+        }
+        if (service.isEmpty()) {
+            return ToolExecutionResult(
+                success = false,
+                spokenSummary = "Message $recipient with which service?",
+                payload = buildJsonObject { put("error", "Missing service") }
+            )
+        }
+        if (message.isEmpty()) {
+            return ToolExecutionResult(
+                success = false,
+                spokenSummary = "What should I say to $recipient on $service?",
+                payload = buildJsonObject { put("error", "Missing message") }
+            )
+        }
+
+        val router = multiAppRouter
+            ?: return if (service.contains("telegram", ignoreCase = true)) {
+                executeSendTelegram(args)
+            } else {
+                ToolExecutionResult(
+                    success = false,
+                    spokenSummary = "Multi-app messaging router is unavailable.",
+                    payload = buildJsonObject { put("error", "MultiAppRouter unavailable") }
+                )
+            }
+
+        val res = router.sendMessageWithService(
+            recipient = recipient,
+            message = message,
+            service = service
+        )
+        return ToolExecutionResult(
+            success = res.success,
+            spokenSummary = res.message,
+            payload = buildJsonObject {
+                put("success", res.success)
+                put("service", res.targetApp)
+                put("recipient", recipient)
+                put("message", res.message)
+            }
+        )
+    }
+
     private fun executeNavigateOsmAnd(args: JsonObject): ToolExecutionResult {
         val destination = args["destination"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (destination.isEmpty()) {
@@ -171,6 +229,52 @@ class ToolExecutor(
                 put("success", result.success)
                 put("message", result.message)
                 result.launchedUri?.let { put("uri", it) }
+            }
+        )
+    }
+
+    private fun executeNavigateWithApp(args: JsonObject): ToolExecutionResult {
+        val destination = args["destination"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val appName = args["app_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (destination.isEmpty()) {
+            return ToolExecutionResult(
+                success = false,
+                spokenSummary = "Where would you like to navigate?",
+                payload = buildJsonObject { put("error", "Missing destination") }
+            )
+        }
+        if (appName.isEmpty()) {
+            val navApps = multiAppRouter?.detectInstalledNavApps()?.joinToString(", ") ?: "OsmAnd+, Google Maps"
+            return ToolExecutionResult(
+                success = false,
+                spokenSummary = "Navigate to $destination with which app? ($navApps)",
+                payload = buildJsonObject { put("error", "Missing app_name") }
+            )
+        }
+        val profile = args["profile"]?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+            ?: preferences.osmandDefaultProfile
+        val lat = args["latitude"]?.jsonPrimitive?.doubleOrNull
+        val lon = args["longitude"]?.jsonPrimitive?.doubleOrNull
+
+        val router = multiAppRouter
+            ?: return executeNavigateOsmAnd(args)
+        val res = router.navigateWithApp(
+            destination = destination,
+            appName = appName,
+            profile = profile,
+            latitude = lat,
+            longitude = lon
+        )
+        return ToolExecutionResult(
+            success = res.success,
+            spokenSummary = res.message,
+            payload = buildJsonObject {
+                put("success", res.success)
+                put("app", res.targetApp)
+                put("destination", destination)
+                put("message", res.message)
+                res.launchedUri?.let { put("uri", it) }
             }
         )
     }

@@ -367,8 +367,7 @@ class FloatingBubbleOverlayService : Service() {
             }
 
             FloatingBubbleFeature.MUTE_TTS -> {
-                app.ttsManager.stop()
-                app.speechManager.cancel()
+                app.voiceController.killActiveSession()
             }
         }
     }
