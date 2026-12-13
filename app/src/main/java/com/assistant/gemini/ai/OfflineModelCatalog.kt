@@ -47,8 +47,48 @@ object OfflineModelCatalog {
             downloadUrl = "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B.litertlm",
             approxSizeLabel = "~614 MB",
             approxSizeBytes = 644_000_000L,
-            minRamHint = "6 GB+ RAM · Balanced",
-            description = "Full-featured Qwen3 0.6B LiteRT-LM build with larger context window and CPU+GPU support."
+            minRamHint = "6 GB+ RAM · Light",
+            description = "Compact Qwen3 0.6B LiteRT-LM build with CPU+GPU support."
+        ),
+        OfflineModelSpec(
+            id = "qwen3_1_7b_int4",
+            displayName = "Qwen3 1.7B Fast (INT4)",
+            fileName = "Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm",
+            downloadUrl = "https://huggingface.co/litert-community/Qwen3-1.7B/resolve/main/Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm",
+            approxSizeLabel = "~932 MB",
+            approxSizeBytes = 977_184_032L,
+            minRamHint = "6 GB+ RAM · Very Fast",
+            description = "Huge intelligence jump over 0.6B while staying under 1 GB (~35–40 tok/s on mobile GPU)."
+        ),
+        OfflineModelSpec(
+            id = "qwen3_5_2b_int8",
+            displayName = "Qwen3.5 2B (INT8)",
+            fileName = "Qwen3.5-2B_int8.litertlm",
+            downloadUrl = "https://huggingface.co/litert-community/Qwen3.5-2B/resolve/main/Qwen3.5-2B_int8.litertlm",
+            approxSizeLabel = "~1.97 GB",
+            approxSizeBytes = 2_119_843_840L,
+            minRamHint = "8 GB+ RAM · Crisp INT8",
+            description = "Newer Qwen 3.5 2B INT8 model with high accuracy, low hallucination, and snappy replies."
+        ),
+        OfflineModelSpec(
+            id = "qwen3_4b_instruct_2507",
+            displayName = "Qwen3 4B Instruct (INT4)",
+            fileName = "qwen3_4b_instruct_2507_mixed_int4.litertlm",
+            downloadUrl = "https://huggingface.co/litert-community/Qwen3-4B-Instruct-2507/resolve/main/qwen3_4b_instruct_2507_mixed_int4.litertlm",
+            approxSizeLabel = "~2.48 GB",
+            approxSizeBytes = 2_659_057_664L,
+            minRamHint = "8–12 GB+ RAM · Strong Instruct",
+            description = "Upgraded Qwen3 4B Instruct (2507) with strong multi-step reasoning and reliable command routing."
+        ),
+        OfflineModelSpec(
+            id = "qwen3_5_4b_int4",
+            displayName = "Qwen3.5 4B (INT4)",
+            fileName = "Qwen3.5-4B_mixed_int4.litertlm",
+            downloadUrl = "https://huggingface.co/litert-community/Qwen3.5-4B/resolve/main/Qwen3.5-4B_mixed_int4.litertlm",
+            approxSizeLabel = "~2.56 GB",
+            approxSizeBytes = 2_754_166_784L,
+            minRamHint = "12 GB+ RAM · Newest Qwen 3.5",
+            description = "Latest Qwen 3.5 4B mixed-INT4 model — excellent offline speed and intelligence on Pixel 9 Pro XL."
         ),
         OfflineModelSpec(
             id = "gemma_4_e2b_it",

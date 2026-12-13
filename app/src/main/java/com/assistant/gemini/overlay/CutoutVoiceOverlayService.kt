@@ -115,12 +115,13 @@ class CutoutVoiceOverlayService : Service() {
         return START_NOT_STICKY
     }
 
-    override fun onDestroy() {
-        if (activeInstance === this) activeInstance = null
+    internal fun detachViewNow() {
         leftWaveform?.stopAnimation()
         rightWaveform?.stopAnimation()
         pillContainer?.let { view ->
-            runCatching { windowManager.removeView(view) }
+            view.visibility = View.GONE
+            runCatching { windowManager.removeViewImmediate(view) }
+                .onFailure { runCatching { windowManager.removeView(view) } }
         }
         pillContainer = null
         pillParams = null
@@ -128,6 +129,11 @@ class CutoutVoiceOverlayService : Service() {
         centerSpacer = null
         rightWaveform = null
         closeButton = null
+    }
+
+    override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
+        detachViewNow()
         scope.cancel()
         _isRunning.value = false
         super.onDestroy()
@@ -242,17 +248,9 @@ class CutoutVoiceOverlayService : Service() {
             setOnTouchListener { v, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        v.alpha = 0.72f
-                        true
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        v.alpha = 1f
                         v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        detachViewNow()
                         app.voiceController.killActiveSession()
-                        true
-                    }
-                    MotionEvent.ACTION_CANCEL -> {
-                        v.alpha = 1f
                         true
                     }
                     else -> true
@@ -499,11 +497,25 @@ class CutoutVoiceOverlayService : Service() {
             }
         }
 
-        fun hide(context: Context) {
-            if (!_isRunning.value) return
+        fun dismissImmediately(context: Context) {
+            val doDetach = Runnable {
+                activeInstance?.detachViewNow()
+                activeInstance?.stopSelf()
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                doDetach.run()
+            } else {
+                mainHandler.post(doDetach)
+            }
+            _isRunning.value = false
             runCatching {
                 context.stopService(Intent(context, CutoutVoiceOverlayService::class.java))
             }
+        }
+
+        fun hide(context: Context) {
+            if (!_isRunning.value && activeInstance == null) return
+            dismissImmediately(context)
         }
     }
 }

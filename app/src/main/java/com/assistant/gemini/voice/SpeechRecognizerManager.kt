@@ -79,9 +79,12 @@ class SpeechRecognizerManager(private val context: Context) {
         isFollowUp: Boolean = false,
         followUpTimeoutSec: Int = 0
     ) {
+        val requestToken = ++activeSessionToken
         // Always release the passive wake-word SpeechRecognizer BEFORE starting active capture
         WakeWordForegroundService.pauseAndReleaseRecognizer {
             mainHandler.post {
+                // If cancel() or another session fired while waiting for wake-word release, abort immediately!
+                if (requestToken != activeSessionToken) return@post
                 clearTimers()
                 if (!isAvailable()) {
                     val msg = "Android Speech Recognition is unavailable on this device."
@@ -116,7 +119,7 @@ class SpeechRecognizerManager(private val context: Context) {
     }
 
     fun stopListening() {
-        mainHandler.post {
+        val action = {
             clearTimers()
             runCatching { recognizer?.stopListening() }
             _state.value = _state.value.copy(
@@ -127,25 +130,31 @@ class SpeechRecognizerManager(private val context: Context) {
                 rmsDb = 0f
             )
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
     }
 
     fun cancel() {
-        mainHandler.post {
-            activeSessionToken++
+        // Increment token & clear state synchronously FIRST so UI & overlays react in 0ms!
+        activeSessionToken++
+        _state.value = SpeechUiState()
+        val cleanup = {
             clearTimers()
             runCatching { recognizer?.cancel() }
             _state.value = SpeechUiState()
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) cleanup() else mainHandler.post(cleanup)
     }
 
     fun destroy() {
-        mainHandler.post {
-            activeSessionToken++
+        activeSessionToken++
+        _state.value = SpeechUiState()
+        val cleanup = {
             clearTimers()
             runCatching { recognizer?.destroy() }
             recognizer = null
             _state.value = SpeechUiState()
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) cleanup() else mainHandler.post(cleanup)
     }
 
     private fun remainingFollowUpSeconds(): Int {

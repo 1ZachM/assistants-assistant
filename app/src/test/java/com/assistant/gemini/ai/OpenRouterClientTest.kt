@@ -119,4 +119,43 @@ class OpenRouterClientTest {
         val reply = client.parseChatCompletionResponse(sampleJson)
         assertEquals(AiReply.Text("Starting OsmAnd navigation to Central Park."), reply)
     }
+
+    @Test
+    fun derivesModelsEndpointForPocketPalOllamaAndFullUrls() {
+        assertEquals(
+            "http://127.0.0.1:8080/v1/models",
+            OpenRouterClient.deriveModelsEndpoint("http://127.0.0.1:8080/v1")
+        )
+        assertEquals(
+            "http://127.0.0.1:8080/v1/models",
+            OpenRouterClient.deriveModelsEndpoint("http://127.0.0.1:8080/v1/")
+        )
+        assertEquals(
+            "http://127.0.0.1:8080/v1/models",
+            OpenRouterClient.deriveModelsEndpoint("http://127.0.0.1:8080/v1/chat/completions")
+        )
+        assertEquals(
+            "http://127.0.0.1:8080/v1/models",
+            OpenRouterClient.deriveModelsEndpoint("http://127.0.0.1:8080")
+        )
+        assertEquals(
+            "http://127.0.0.1:11434/v1/models",
+            OpenRouterClient.deriveModelsEndpoint("http://127.0.0.1:11434/v1/models")
+        )
+    }
+
+    @Test
+    fun buildsNoToolsPayloadWithDisableThinkingForPocketPalFallback() {
+        val payload = client.buildRequestJson(
+            model = "qwen3-4b-gguf",
+            systemInstruction = "Compact system prompt",
+            history = listOf(AiTurn.User("Turn on the flashlight")),
+            tools = kotlinx.serialization.json.JsonArray(emptyList()),
+            disableThinking = true
+        )
+        assertFalse(payload.containsKey("tools"))
+        assertFalse(payload.containsKey("tool_choice"))
+        val kwargs = payload["chat_template_kwargs"]!!.jsonObject
+        assertFalse(kwargs["enable_thinking"]!!.jsonPrimitive.boolean)
+    }
 }

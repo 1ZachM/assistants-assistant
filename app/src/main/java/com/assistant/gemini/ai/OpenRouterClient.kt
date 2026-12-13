@@ -38,6 +38,37 @@ class OpenRouterClient(
         isLenient = true
     }
 
+    private val toolBridgeOnlyEndpoints = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    suspend fun fetchAvailableModels(
+        baseOrCompletionsUrl: String,
+        apiKey: String = ""
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val modelsUrl = deriveModelsEndpoint(baseOrCompletionsUrl)
+            require(modelsUrl.startsWith("http://") || modelsUrl.startsWith("https://")) {
+                "Enter a valid http:// or https:// server URL."
+            }
+            val reqBuilder = Request.Builder()
+                .url(modelsUrl)
+                .get()
+            if (apiKey.isNotBlank()) {
+                reqBuilder.addHeader("Authorization", "Bearer ${apiKey.trim()}")
+            }
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Server returned HTTP ${resp.code}: ${extractErrorMessage(body) ?: body.take(140)}")
+                }
+                val root = json.parseToJsonElement(body).jsonObject
+                val dataArr = root["data"]?.jsonArray ?: JsonArray(emptyList())
+                dataArr.mapNotNull { el ->
+                    el.jsonObject["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                }
+            }
+        }
+    }
+
     suspend fun generate(
         apiKey: String,
         model: String,
@@ -48,6 +79,7 @@ class OpenRouterClient(
         providerLabel: String = "OpenRouter",
         includeTools: Boolean = true,
         requireApiKey: Boolean = true,
+        allowToolProtocolFallback: Boolean = false,
         extraHeaders: Map<String, String> = mapOf(
             "HTTP-Referer" to "https://github.com/1ZachM/assistants-assistant",
             "X-Title" to "Assistant's Assistant"
@@ -65,6 +97,19 @@ class OpenRouterClient(
             )
         }
 
+        val useBridgeMode = allowToolProtocolFallback && cleanEndpoint in toolBridgeOnlyEndpoints
+        if (useBridgeMode) {
+            return@withContext generateWithJsonToolBridge(
+                apiKey = apiKey,
+                model = model,
+                systemInstruction = systemInstruction,
+                history = history,
+                cleanEndpoint = cleanEndpoint,
+                providerLabel = providerLabel,
+                extraHeaders = extraHeaders
+            )
+        }
+
         val requestPayload = buildRequestJson(
             model = model.trim(),
             systemInstruction = systemInstruction,
@@ -72,24 +117,32 @@ class OpenRouterClient(
             tools = if (includeTools) tools else JsonArray(emptyList())
         )
 
-        val builder = Request.Builder()
-            .url(cleanEndpoint)
-            .addHeader("Content-Type", "application/json")
-
-        if (apiKey.isNotBlank()) {
-            builder.addHeader("Authorization", "Bearer ${apiKey.trim()}")
-        }
-        extraHeaders.forEach { (k, v) -> builder.addHeader(k, v) }
-
-        val request = builder
-            .post(requestPayload.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
+        val request = buildPostRequest(cleanEndpoint, apiKey, extraHeaders, requestPayload.toString())
 
         try {
             httpClient.newCall(request).execute().use { response ->
                 val bodyString = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     val apiError = extractErrorMessage(bodyString)
+                    val combinedErr = (apiError ?: bodyString).lowercase()
+                    // PocketPal AI & some local llama.cpp servers reject OpenAI `tools`/`tool_choice` with HTTP 400.
+                    // Automatically switch to our compact JSON tool-calling bridge so ALL phone tools still work!
+                    if (allowToolProtocolFallback &&
+                        includeTools &&
+                        response.code == 400 &&
+                        (combinedErr.contains("tool") || combinedErr.contains("not supported") || combinedErr.contains("function"))
+                    ) {
+                        toolBridgeOnlyEndpoints.add(cleanEndpoint)
+                        return@withContext generateWithJsonToolBridge(
+                            apiKey = apiKey,
+                            model = model,
+                            systemInstruction = systemInstruction,
+                            history = history,
+                            cleanEndpoint = cleanEndpoint,
+                            providerLabel = providerLabel,
+                            extraHeaders = extraHeaders
+                        )
+                    }
                     return@withContext AiReply.Error(
                         "$providerLabel API error (${response.code}): ${apiError ?: bodyString.take(220)}"
                     )
@@ -101,14 +154,95 @@ class OpenRouterClient(
         }
     }
 
+    private fun generateWithJsonToolBridge(
+        apiKey: String,
+        model: String,
+        systemInstruction: String,
+        history: List<AiTurn>,
+        cleanEndpoint: String,
+        providerLabel: String,
+        extraHeaders: Map<String, String>
+    ): AiReply {
+        val latestUser = OnDeviceToolProtocol.extractLatestUserText(history)
+        val afterToolResult = history.lastOrNull() is AiTurn.ToolResult
+        val effectiveIntent = if (afterToolResult) "" else latestUser
+        val compactSystem = OnDeviceToolProtocol.buildCompactSystemPrompt(
+            baseSystemInstruction = systemInstruction,
+            latestUserText = effectiveIntent
+        )
+        // Flatten history to plain system/user/assistant roles (no `tool` or `tool_calls` fields rejected by PocketPal)
+        val plainHistory = history.map { turn ->
+            when (turn) {
+                is AiTurn.User -> turn
+                is AiTurn.AssistantText -> turn
+                is AiTurn.AssistantToolCalls -> AiTurn.AssistantText(
+                    turn.calls.joinToString(", ") { "Calling ${it.name}(${it.args})" }
+                )
+                is AiTurn.ToolResult -> AiTurn.User(
+                    "Tool ${turn.toolName} result: ${turn.payload.toString().take(800)}"
+                )
+            }
+        }
+        val payload = buildRequestJson(
+            model = model.trim().ifBlank { "local" },
+            systemInstruction = compactSystem,
+            history = plainHistory,
+            tools = JsonArray(emptyList()),
+            disableThinking = true
+        )
+        val request = buildPostRequest(cleanEndpoint, apiKey, extraHeaders, payload.toString())
+        return try {
+            httpClient.newCall(request).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val apiError = extractErrorMessage(body)
+                    return AiReply.Error("$providerLabel API error (${resp.code}): ${apiError ?: body.take(220)}")
+                }
+                when (val parsed = parseChatCompletionResponse(body)) {
+                    is AiReply.Text -> OnDeviceToolProtocol.parseModelOutput(parsed.text, effectiveIntent)
+                    else -> parsed
+                }
+            }
+        } catch (e: Exception) {
+            AiReply.Error("Network error contacting $providerLabel: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private fun buildPostRequest(
+        endpoint: String,
+        apiKey: String,
+        extraHeaders: Map<String, String>,
+        jsonBody: String
+    ): Request {
+        val builder = Request.Builder()
+            .url(endpoint)
+            .addHeader("Content-Type", "application/json")
+        if (apiKey.isNotBlank()) {
+            builder.addHeader("Authorization", "Bearer ${apiKey.trim()}")
+        }
+        extraHeaders.forEach { (k, v) -> builder.addHeader(k, v) }
+        return builder
+            .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+    }
+
     fun buildRequestJson(
         model: String,
         systemInstruction: String,
         history: List<AiTurn>,
-        tools: JsonArray
+        tools: JsonArray,
+        disableThinking: Boolean = false
     ): JsonObject = buildJsonObject {
         put("model", model)
         put("temperature", JsonPrimitive(0.2))
+        if (disableThinking) {
+            put(
+                "chat_template_kwargs",
+                buildJsonObject {
+                    put("enable_thinking", false)
+                }
+            )
+        }
         if (tools.isNotEmpty()) {
             put("tool_choice", "auto")
             put("tools", tools)
@@ -245,5 +379,21 @@ class OpenRouterClient(
     companion object {
         const val OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        /**
+         * Normalizes any OpenAI-compatible base URL or full chat-completions URL to its
+         * corresponding `/models` discovery endpoint (e.g. `http://127.0.0.1:8080/v1/models`).
+         */
+        fun deriveModelsEndpoint(rawBaseOrFull: String): String {
+            val trimmed = rawBaseOrFull.trim().trimEnd('/')
+            if (trimmed.isBlank()) return ""
+            return when {
+                trimmed.endsWith("/chat/completions", ignoreCase = true) ->
+                    trimmed.dropLast("/chat/completions".length) + "/models"
+                trimmed.endsWith("/models", ignoreCase = true) -> trimmed
+                trimmed.endsWith("/v1", ignoreCase = true) -> "$trimmed/models"
+                else -> "$trimmed/v1/models"
+            }
+        }
     }
 }

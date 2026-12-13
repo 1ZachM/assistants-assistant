@@ -100,8 +100,9 @@ class AiRouterClient(
                 systemInstruction = systemInstruction,
                 history = history,
                 endpoint = normalizedUrl,
-                providerLabel = "Custom OpenAI",
+                providerLabel = "Custom / Local AI",
                 requireApiKey = false,
+                allowToolProtocolFallback = true,
                 extraHeaders = emptyMap()
             )
         }

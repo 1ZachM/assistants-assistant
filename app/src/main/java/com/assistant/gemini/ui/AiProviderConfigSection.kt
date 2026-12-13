@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import com.assistant.gemini.AssistantApp
 import com.assistant.gemini.ai.AiProvider
 import com.assistant.gemini.data.AppPreferences
+import kotlinx.coroutines.launch
 
 /**
  * Shared provider configuration UI supporting ALL 11 AI providers:
@@ -241,7 +242,56 @@ fun AiProviderConfigBody(
             var baseUrl by remember { mutableStateOf(app.preferences.customOpenAiBaseUrl) }
             var key by remember { mutableStateOf(app.preferences.customOpenAiApiKey) }
             var model by remember { mutableStateOf(app.preferences.customOpenAiModel) }
+            var detectStatus by remember { mutableStateOf<String?>(null) }
+            var isDetecting by remember { mutableStateOf(false) }
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Quick Local Server Presets (PocketPal AI, Ollama, LM Studio)", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = baseUrl.contains("127.0.0.1:8080"),
+                        onClick = {
+                            baseUrl = "http://127.0.0.1:8080/v1"
+                            model = "pocketpal"
+                            app.preferences.customOpenAiBaseUrl = baseUrl
+                            app.preferences.customOpenAiModel = model
+                            onConfigChanged()
+                            detectStatus = "Preset set for PocketPal AI! Enable Local API Server in PocketPal AI, load any GGUF model, then tap Auto-Detect Model."
+                        },
+                        label = { Text("PocketPal AI (Local)") }
+                    )
+                    FilterChip(
+                        selected = baseUrl.contains(":11434"),
+                        onClick = {
+                            baseUrl = "http://127.0.0.1:11434/v1"
+                            app.preferences.customOpenAiBaseUrl = baseUrl
+                            onConfigChanged()
+                            detectStatus = "Preset set for local Ollama (port 11434)."
+                        },
+                        label = { Text("Ollama (Local)") }
+                    )
+                    FilterChip(
+                        selected = baseUrl.contains(":1234"),
+                        onClick = {
+                            baseUrl = "http://192.168.1.50:1234/v1"
+                            app.preferences.customOpenAiBaseUrl = baseUrl
+                            onConfigChanged()
+                            detectStatus = "Preset set for LM Studio (update IP to your PC's LAN IP)."
+                        },
+                        label = { Text("LM Studio (LAN)") }
+                    )
+                }
+
+                Text(
+                    text = "Tip for PocketPal AI: Turn on Local API Server in PocketPal AI (free in PocketPal GitHub APK v1.23+ or PocketPal Plus). Assistant's Assistant automatically handles PocketPal's no-tools API format so your phone tools still work with any GGUF model!",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
                 OutlinedTextField(
                     value = baseUrl,
                     onValueChange = {
@@ -249,8 +299,8 @@ fun AiProviderConfigBody(
                         app.preferences.customOpenAiBaseUrl = it
                         onConfigChanged()
                     },
-                    label = { Text("Base URL (Ollama, LM Studio, Groq, Together, vLLM)") },
-                    placeholder = { Text("http://192.168.1.50:11434/v1") },
+                    label = { Text("Base URL (PocketPal AI, Ollama, LM Studio, vLLM)") },
+                    placeholder = { Text("http://127.0.0.1:8080/v1") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -261,7 +311,7 @@ fun AiProviderConfigBody(
                         app.preferences.customOpenAiApiKey = it
                         onConfigChanged()
                     },
-                    label = "Optional Bearer API Key (blank for local Ollama)",
+                    label = "Optional Bearer API Key (blank if server has no key)",
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -271,10 +321,45 @@ fun AiProviderConfigBody(
                         app.preferences.customOpenAiModel = it
                         onConfigChanged()
                     },
-                    label = { Text("Model Name (e.g. llama3.2, qwen2.5, gemma3)") },
+                    label = { Text("Model Name (auto-detected or e.g. llama3.2, qwen3)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                OutlinedButton(
+                    enabled = !isDetecting && baseUrl.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            isDetecting = true
+                            detectStatus = "Checking $baseUrl/models..."
+                            val res = app.openRouterClient.fetchAvailableModels(baseUrl, key)
+                            res.onSuccess { ids ->
+                                if (ids.isNotEmpty()) {
+                                    model = ids.first()
+                                    app.preferences.customOpenAiModel = model
+                                    onConfigChanged()
+                                    detectStatus = "Connected ✓ Detected model: ${ids.first()}" +
+                                        if (ids.size > 1) " (+${ids.size - 1} more)" else ""
+                                } else {
+                                    detectStatus = "Server reachable ✓, but no model is currently loaded. Load a model in PocketPal / Ollama first."
+                                }
+                            }.onFailure { err ->
+                                detectStatus = "Could not connect: ${err.message}"
+                            }
+                            isDetecting = false
+                        }
+                    }
+                ) {
+                    Text(if (isDetecting) "Checking..." else "Auto-Detect Loaded Model")
+                }
+
+                if (!detectStatus.isNullOrBlank()) {
+                    Text(
+                        text = detectStatus!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
 

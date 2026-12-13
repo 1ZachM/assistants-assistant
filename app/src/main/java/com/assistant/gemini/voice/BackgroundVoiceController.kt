@@ -63,6 +63,7 @@ class BackgroundVoiceController(
     val sessionActive: StateFlow<Boolean> = _sessionActive.asStateFlow()
 
     private val _previewMode = MutableStateFlow(false)
+    private val _killedByUser = MutableStateFlow(false)
 
     private val _overlayState = MutableStateFlow(VoiceOverlayState())
     val overlayState: StateFlow<VoiceOverlayState> = _overlayState.asStateFlow()
@@ -72,13 +73,21 @@ class BackgroundVoiceController(
     init {
         // Combine live speech, TTS, orchestrator busy, and session/preview flags into one smooth state flow
         scope.launch {
-            combine(
+            val baseFlow = combine(
                 _sessionActive,
                 _previewMode,
+                _killedByUser
+            ) { active, preview, killed -> Triple(active, preview, killed) }
+
+            combine(
+                baseFlow,
                 speechManager.state,
                 ttsManager.isSpeaking,
                 orchestrator.isBusy
-            ) { active, preview, speech, speaking, busy ->
+            ) { (active, preview, killed), speech, speaking, busy ->
+                if (killed) {
+                    return@combine VoiceOverlayState(active = false, phase = VoiceSessionPhase.IDLE)
+                }
                 val phase = when {
                     preview -> VoiceSessionPhase.LISTENING
                     speaking -> VoiceSessionPhase.SPEAKING
@@ -99,7 +108,7 @@ class BackgroundVoiceController(
                 )
             }.collect { st ->
                 _overlayState.value = st
-                if (st.active && preferences.cutoutPillEnabled) {
+                if (st.active && !_killedByUser.value && preferences.cutoutPillEnabled) {
                     CutoutVoiceOverlayService.ensureShown(context)
                 } else if (!st.active && !_previewMode.value) {
                     CutoutVoiceOverlayService.hide(context)
@@ -128,6 +137,7 @@ class BackgroundVoiceController(
             return
         }
 
+        _killedByUser.value = false
         _previewMode.value = false
         _sessionActive.value = true
         if (preferences.cutoutPillEnabled) {
@@ -140,11 +150,14 @@ class BackgroundVoiceController(
 
         speechManager.startListening(
             onResult = { transcript ->
+                if (_killedByUser.value) return@startListening
                 activeTurnJob?.cancel()
                 activeTurnJob = scope.launch {
                     try {
                         val outcome = orchestrator.handleUserInput(transcript)
-                        handleTurnOutcome(outcome)
+                        if (!_killedByUser.value) {
+                            handleTurnOutcome(outcome)
+                        }
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -176,6 +189,7 @@ class BackgroundVoiceController(
             startVoiceCapture(isFollowUp = false, followUpTimeoutSec = 0, source = source)
             return
         }
+        _killedByUser.value = false
         _previewMode.value = false
         _sessionActive.value = true
         ttsManager.stop()
@@ -188,7 +202,9 @@ class BackgroundVoiceController(
         activeTurnJob = scope.launch {
             try {
                 val outcome = orchestrator.handleUserInput(cleaned)
-                handleTurnOutcome(outcome)
+                if (!_killedByUser.value) {
+                    handleTurnOutcome(outcome)
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -203,6 +219,7 @@ class BackgroundVoiceController(
      * in the background — keeping conversation mode alive across app switches!
      */
     fun handleTurnOutcome(outcome: TurnOutcome) {
+        if (_killedByUser.value) return
         when (outcome.followUpMode) {
             TurnFollowUpMode.AWAIT_CONFIRMATION -> {
                 if (hasMicPermission()) {
@@ -239,6 +256,7 @@ class BackgroundVoiceController(
      * and starts listening immediately.
      */
     fun interruptAndListen() {
+        _killedByUser.value = false
         _previewMode.value = false
         ttsManager.stop()
         speechManager.cancel()
@@ -251,27 +269,34 @@ class BackgroundVoiceController(
      */
     fun togglePreviewPill() {
         val next = !_previewMode.value
-        _previewMode.value = next
         if (next) {
+            _killedByUser.value = false
+            _previewMode.value = true
             CutoutVoiceOverlayService.ensureShown(context)
-        } else if (!_sessionActive.value) {
-            CutoutVoiceOverlayService.hide(context)
+        } else {
+            _previewMode.value = false
+            if (!_sessionActive.value) {
+                CutoutVoiceOverlayService.dismissImmediately(context)
+            }
         }
     }
 
     /**
      * Immediately kills the active voice session, stops TTS, cancels active mic capture,
-     * hides the camera-cutout pill, and resumes passive wake word listening if enabled.
+     * removes the camera-cutout pill in <1ms, and resumes passive wake word listening if enabled.
      */
     fun killActiveSession() {
         AppLogger.info("VoiceController", "User killed active voice session / cutout pill.")
-        activeTurnJob?.cancel()
-        activeTurnJob = null
+        _killedByUser.value = true
         _previewMode.value = false
         _sessionActive.value = false
+        _overlayState.value = VoiceOverlayState(active = false, phase = VoiceSessionPhase.IDLE)
+        // Detach the overlay view synchronously FIRST for instant 0ms response!
+        CutoutVoiceOverlayService.dismissImmediately(context)
+        activeTurnJob?.cancel()
+        activeTurnJob = null
         ttsManager.stop()
         speechManager.cancel()
-        CutoutVoiceOverlayService.hide(context)
         WakeWordForegroundService.resumeAfterActiveSession()
     }
 

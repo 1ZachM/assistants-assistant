@@ -101,7 +101,8 @@
         android:label="@string/app_name"
         android:roundIcon="@drawable/ic_launcher_vector"
         android:supportsRtl="true"
-        android:theme="@style/Theme.GeminiPhoneAssistant">
+        android:theme="@style/Theme.GeminiPhoneAssistant"
+        android:usesCleartextTraffic="true">
 
         <meta-data
             android:name="moe.shizuku.client.V3_SUPPORT"
