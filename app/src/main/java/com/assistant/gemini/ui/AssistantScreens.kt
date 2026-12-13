@@ -1784,12 +1784,11 @@ private fun SettingsTab(
                     Text("Open my.telegram.org")
                 }
 
-                OutlinedTextField(
+                SecretTextField(
                     value = tdApiIdText,
                     onValueChange = { tdApiIdText = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("Telegram api_id") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
+                    label = "Telegram api_id",
+                    keyboardType = KeyboardType.NumberPassword,
                     modifier = Modifier.fillMaxWidth()
                 )
                 SecretTextField(
@@ -2776,6 +2775,8 @@ private fun SettingsTab(
                     }
                 }
 
+                val apkDownloadState by app.apkUpdateInstaller.state.collectAsState()
+
                 when (val res = updateResult) {
                     is UpdateCheckResult.UpdateAvailable -> {
                         Text(
@@ -2784,13 +2785,82 @@ private fun SettingsTab(
                             color = MaterialTheme.colorScheme.secondary,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Button(
-                            onClick = {
-                                val targetUrl = res.release.apkDownloadUrl ?: res.release.releasePageUrl
-                                if (targetUrl.isNotBlank()) openUrl(context, targetUrl)
+                        val apkUrl = res.release.apkDownloadUrl
+                        val canInstall = app.apkUpdateInstaller.canRequestPackageInstalls()
+
+                        when (val dl = apkDownloadState) {
+                            is com.assistant.gemini.update.ApkUpdateDownloadState.Downloading -> {
+                                val mbDone = dl.downloadedBytes / (1024f * 1024f)
+                                val totalText = if (dl.totalBytes > 0) {
+                                    String.format(Locale.US, "%.1f / %.1f MB", mbDone, dl.totalBytes / (1024f * 1024f))
+                                } else {
+                                    String.format(Locale.US, "%.1f MB", mbDone)
+                                }
+                                Text(
+                                    text = "Downloading ${dl.tagName} ($totalText)...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                if (dl.totalBytes > 0) {
+                                    androidx.compose.material3.LinearProgressIndicator(
+                                        progress = { dl.progress },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                } else {
+                                    androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
                             }
+
+                            is com.assistant.gemini.update.ApkUpdateDownloadState.ReadyToInstall -> {
+                                Button(
+                                    onClick = { app.apkUpdateInstaller.launchPackageInstaller(dl.apkFile) }
+                                ) {
+                                    Text("Install ${dl.tagName} Update Now")
+                                }
+                            }
+
+                            is com.assistant.gemini.update.ApkUpdateDownloadState.Error -> {
+                                Text(
+                                    text = dl.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+
+                            com.assistant.gemini.update.ApkUpdateDownloadState.Idle -> Unit
+                        }
+
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Download ${res.release.tagName} APK")
+                            if (!apkUrl.isNullOrBlank()) {
+                                Button(
+                                    enabled = apkDownloadState !is com.assistant.gemini.update.ApkUpdateDownloadState.Downloading,
+                                    onClick = {
+                                        if (!canInstall) {
+                                            app.apkUpdateInstaller.openInstallUnknownAppsSettings()
+                                        } else {
+                                            scope.launch {
+                                                app.apkUpdateInstaller.downloadAndInstall(res.release.tagName, apkUrl)
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        if (canInstall) "Download & Update ${res.release.tagName}"
+                                        else "Allow In-App Updates"
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val targetUrl = apkUrl ?: res.release.releasePageUrl
+                                    if (targetUrl.isNotBlank()) openUrl(context, targetUrl)
+                                }
+                            ) {
+                                Text("Download in Browser")
+                            }
                         }
                     }
 

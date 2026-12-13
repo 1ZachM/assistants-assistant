@@ -93,6 +93,8 @@ class AssistantApp : Application() {
         private set
     lateinit var updateChecker: UpdateChecker
         private set
+    lateinit var apkUpdateInstaller: com.assistant.gemini.update.ApkUpdateInstaller
+        private set
 
     private val appInitScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -189,6 +191,7 @@ class AssistantApp : Application() {
         )
         wearCompanionManager = com.assistant.gemini.wear.WearCompanionManager(this, preferences)
         updateChecker = UpdateChecker()
+        apkUpdateInstaller = com.assistant.gemini.update.ApkUpdateInstaller(this)
 
         // Pre-warm Room memory list & seed editable AI Capability Knowledge guides in background
         appInitScope.launch {

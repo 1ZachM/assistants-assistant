@@ -78,6 +78,10 @@ data class SettingsBackupPayload(
     val backgroundVoiceNoFocusSteal: Boolean = true,
     val cutoutPillEnabled: Boolean = true,
     val cutoutAssistantColor: String = "BLUE",
+    val cutoutPillWidthDp: Int = AppPreferences.DEFAULT_CUTOUT_PILL_WIDTH_DP,
+    val cutoutPillHeightDp: Int = AppPreferences.DEFAULT_CUTOUT_PILL_HEIGHT_DP,
+    val cutoutPillTopOffsetDp: Int = AppPreferences.DEFAULT_CUTOUT_PILL_TOP_OFFSET_DP,
+    val cutoutPillCenterGapDp: Int = AppPreferences.DEFAULT_CUTOUT_PILL_CENTER_GAP_DP,
     val wearCompanionEnabled: Boolean = false,
     val wearSpeakRepliesOnPhone: Boolean = false,
     val floatingBubblesEnabled: Boolean = false,
@@ -187,6 +191,10 @@ class SettingsBackupManager(
             backgroundVoiceNoFocusSteal = preferences.backgroundVoiceNoFocusSteal,
             cutoutPillEnabled = preferences.cutoutPillEnabled,
             cutoutAssistantColor = preferences.cutoutAssistantColor,
+            cutoutPillWidthDp = preferences.cutoutPillWidthDp,
+            cutoutPillHeightDp = preferences.cutoutPillHeightDp,
+            cutoutPillTopOffsetDp = preferences.cutoutPillTopOffsetDp,
+            cutoutPillCenterGapDp = preferences.cutoutPillCenterGapDp,
             wearCompanionEnabled = preferences.wearCompanionEnabled,
             wearSpeakRepliesOnPhone = preferences.wearSpeakRepliesOnPhone,
             floatingBubblesEnabled = preferences.floatingBubblesEnabled,
@@ -297,6 +305,10 @@ class SettingsBackupManager(
         preferences.backgroundVoiceNoFocusSteal = p.backgroundVoiceNoFocusSteal
         preferences.cutoutPillEnabled = p.cutoutPillEnabled
         preferences.cutoutAssistantColor = p.cutoutAssistantColor
+        preferences.cutoutPillWidthDp = p.cutoutPillWidthDp
+        preferences.cutoutPillHeightDp = p.cutoutPillHeightDp
+        preferences.cutoutPillTopOffsetDp = p.cutoutPillTopOffsetDp
+        preferences.cutoutPillCenterGapDp = p.cutoutPillCenterGapDp
         preferences.wearCompanionEnabled = p.wearCompanionEnabled
         preferences.wearSpeakRepliesOnPhone = p.wearSpeakRepliesOnPhone
         preferences.floatingBubblesEnabled = p.floatingBubblesEnabled

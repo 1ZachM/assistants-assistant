@@ -586,6 +586,11 @@ fun HandGesturesAndFloatingBubblesCard(
                     )
                 }
 
+                var pillWidthDp by remember { mutableFloatStateOf(app.preferences.cutoutPillWidthDp.toFloat()) }
+                var pillHeightDp by remember { mutableFloatStateOf(app.preferences.cutoutPillHeightDp.toFloat()) }
+                var pillTopOffsetDp by remember { mutableFloatStateOf(app.preferences.cutoutPillTopOffsetDp.toFloat()) }
+                var pillGapDp by remember { mutableFloatStateOf(app.preferences.cutoutPillCenterGapDp.toFloat()) }
+
                 Text("Assistant Speaking Waveform Color", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("BLUE" to "Blue", "RED" to "Red", "VIOLET" to "Violet").forEach { (id, label) ->
@@ -594,19 +599,79 @@ fun HandGesturesAndFloatingBubblesCard(
                             onClick = {
                                 assistantWaveColor = id
                                 app.preferences.cutoutAssistantColor = id
+                                com.assistant.gemini.overlay.CutoutVoiceOverlayService.refreshLiveLayout(context)
                             },
                             label = { Text(label) }
                         )
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Live Cutout Pill Size & Position Sliders (turn on Preview Pill to adjust live!)
+                Column {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Pill Width", style = MaterialTheme.typography.labelMedium)
+                        Text("${pillWidthDp.toInt()} dp", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Slider(
+                        value = pillWidthDp,
+                        onValueChange = {
+                            pillWidthDp = it
+                            app.preferences.cutoutPillWidthDp = it.toInt()
+                            com.assistant.gemini.overlay.CutoutVoiceOverlayService.refreshLiveLayout(context)
+                        },
+                        valueRange = 200f..360f
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Pill Height (scales ✕ stop button)", style = MaterialTheme.typography.labelMedium)
+                        Text("${pillHeightDp.toInt()} dp", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Slider(
+                        value = pillHeightDp,
+                        onValueChange = {
+                            pillHeightDp = it
+                            app.preferences.cutoutPillHeightDp = it.toInt()
+                            com.assistant.gemini.overlay.CutoutVoiceOverlayService.refreshLiveLayout(context)
+                        },
+                        valueRange = 36f..68f
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Top Offset (Y — lower if status bar blocks ✕)", style = MaterialTheme.typography.labelMedium)
+                        Text("${pillTopOffsetDp.toInt()} dp", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Slider(
+                        value = pillTopOffsetDp,
+                        onValueChange = {
+                            pillTopOffsetDp = it
+                            app.preferences.cutoutPillTopOffsetDp = it.toInt()
+                            com.assistant.gemini.overlay.CutoutVoiceOverlayService.refreshLiveLayout(context)
+                        },
+                        valueRange = 0f..120f
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Camera Cutout Center Gap", style = MaterialTheme.typography.labelMedium)
+                        Text("${pillGapDp.toInt()} dp", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Slider(
+                        value = pillGapDp,
+                        onValueChange = {
+                            pillGapDp = it
+                            app.preferences.cutoutPillCenterGapDp = it.toInt()
+                            com.assistant.gemini.overlay.CutoutVoiceOverlayService.refreshLiveLayout(context)
+                        },
+                        valueRange = 0f..90f
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     if (!canOverlay) {
                         Button(onClick = { FloatingBubbleOverlayService.openOverlayPermissionSettings(context) }) {
                             Text("Grant Overlay Permission")
                         }
                     } else {
-                        OutlinedButton(
+                        Button(
                             onClick = {
                                 cutoutPillEnabled = true
                                 app.preferences.cutoutPillEnabled = true
@@ -614,6 +679,18 @@ fun HandGesturesAndFloatingBubblesCard(
                             }
                         ) {
                             Text(if (overlayState.isPreview) "Hide Pill Preview" else "Preview Cutout Pill")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                app.preferences.resetCutoutPillDimensions()
+                                pillWidthDp = app.preferences.cutoutPillWidthDp.toFloat()
+                                pillHeightDp = app.preferences.cutoutPillHeightDp.toFloat()
+                                pillTopOffsetDp = app.preferences.cutoutPillTopOffsetDp.toFloat()
+                                pillGapDp = app.preferences.cutoutPillCenterGapDp.toFloat()
+                                com.assistant.gemini.overlay.CutoutVoiceOverlayService.refreshLiveLayout(context)
+                            }
+                        ) {
+                            Text("Reset Pill Size")
                         }
                     }
                 }
@@ -635,7 +712,7 @@ fun HandGesturesAndFloatingBubblesCard(
                     )
                     Text(
                         text = if (canOverlay) {
-                            "Drag any bubble anywhere on screen so you can control Assistant's Assistant while using other apps."
+                            "Drag any bubble to move it, or LONG-PRESS any floating bubble on screen to resize and pick its individual color with live sliders!"
                         } else {
                             "Requires 'Display over other apps' permission to show floating bubbles over other apps."
                         },
@@ -659,7 +736,7 @@ fun HandGesturesAndFloatingBubblesCard(
             }
 
             Text(
-                text = "Choose Floating Bubbles (Add / Subtract):",
+                text = "Choose Floating Bubbles (Add / Subtract / Style):",
                 style = MaterialTheme.typography.labelLarge
             )
 
@@ -696,22 +773,50 @@ fun HandGesturesAndFloatingBubblesCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    if (isChecked && canOverlay) {
+                        TextButton(
+                            onClick = {
+                                if (!app.preferences.floatingBubblesEnabled) {
+                                    bubblesEnabled = true
+                                    onToggleFloatingBubbles(true)
+                                }
+                                FloatingBubbleOverlayService.openCustomizerFor(context, feature)
+                            }
+                        ) {
+                            Text("Style")
+                        }
+                    }
                 }
             }
 
-            OutlinedButton(
-                onClick = {
-                    val dp = context.resources.displayMetrics.density
-                    FloatingBubbleFeature.entries.forEachIndexed { idx, f ->
-                        app.preferences.saveBubblePosition(f.id, (16 * dp).toInt(), ((140 + idx * 68) * dp).toInt())
-                    }
-                    if (app.preferences.floatingBubblesEnabled) {
-                        FloatingBubbleOverlayService.sync(context, false, emptySet())
-                        app.syncFloatingBubbles()
-                    }
-                }
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Reset Bubble Positions")
+                OutlinedButton(
+                    onClick = {
+                        val dp = context.resources.displayMetrics.density
+                        FloatingBubbleFeature.entries.forEachIndexed { idx, f ->
+                            app.preferences.saveBubblePosition(f.id, (16 * dp).toInt(), ((140 + idx * 68) * dp).toInt())
+                        }
+                        if (app.preferences.floatingBubblesEnabled) {
+                            FloatingBubbleOverlayService.sync(context, false, emptySet())
+                            app.syncFloatingBubbles()
+                        }
+                    }
+                ) {
+                    Text("Reset Positions")
+                }
+                OutlinedButton(
+                    onClick = {
+                        FloatingBubbleFeature.entries.forEach { f ->
+                            app.preferences.resetBubbleCustomization(f.id)
+                        }
+                        FloatingBubbleOverlayService.refreshAllBubbles(context)
+                    }
+                ) {
+                    Text("Reset Sizes & Colors")
+                }
             }
         }
     }

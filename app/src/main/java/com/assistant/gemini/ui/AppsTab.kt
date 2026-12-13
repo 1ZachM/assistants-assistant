@@ -421,10 +421,12 @@ private fun AppConfigCard(
                     // Direct Functionality / Integrations Builder (like Telegram & OsmAnd!)
                     val context = LocalContext.current
                     var showAddActionDialog by remember { mutableStateOf(false) }
+                    var testActionNotice by remember { mutableStateOf<String?>(null) }
                     val suggestedTemplates = remember(entry.packageName, entry.displayName) {
                         com.assistant.gemini.apps.DirectAppTemplates.suggestionsFor(
-                            entry.packageName,
-                            entry.displayName
+                            packageName = entry.packageName,
+                            displayName = entry.displayName,
+                            context = context
                         )
                     }
 
@@ -434,10 +436,17 @@ private fun AppConfigCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Give ${entry.displayName} direct AI actions (deep links, Android Intents, or broadcasts) just like Telegram and OsmAnd. Use {param} placeholders the AI fills from voice commands.",
+                        text = "Give ${entry.displayName} direct AI actions (deep links, Android Intents, or broadcasts). Only intents exported by ${entry.displayName} are suggested below; for in-app taps/editing (like inside Google Sheets), use Accessibility UI mode.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (!testActionNotice.isNullOrBlank()) {
+                        Text(
+                            text = testActionNotice!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
 
                     // Existing configured direct actions
                     cfg.directActions.forEach { action ->
@@ -485,8 +494,9 @@ private fun AppConfigCard(
                                 OutlinedButton(
                                     onClick = {
                                         val sampleParams = placeholders.associateWith { "test" }
-                                        com.assistant.gemini.apps.CustomAppActionExecutor(context)
+                                        val res = com.assistant.gemini.apps.CustomAppActionExecutor(context)
                                             .execute(cfg, action, sampleParams)
+                                        testActionNotice = res.message
                                     }
                                 ) {
                                     Text("Test")

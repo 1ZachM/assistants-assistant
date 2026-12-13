@@ -33,30 +33,12 @@ class CustomAppActionExecutor(private val context: Context) {
             resolvePlainTemplate(v, params)
         }
 
-        val intentAction = action.intentAction.trim().ifEmpty {
-            when (action.launchType) {
-                DirectActionLaunchType.VIEW_URI -> Intent.ACTION_VIEW
-                DirectActionLaunchType.INTENT_ACTION -> Intent.ACTION_VIEW
-                DirectActionLaunchType.BROADCAST -> "com.assistant.gemini.CUSTOM_ACTION"
-            }
-        }
-
-        val intent = Intent(intentAction).apply {
-            if (resolvedUriStr.isNotBlank()) {
-                data = Uri.parse(resolvedUriStr)
-            }
-            if (action.targetComponentClass.isNotBlank()) {
-                component = ComponentName(appConfig.packageName, action.targetComponentClass.trim())
-            } else if (appConfig.packageName.isNotBlank()) {
-                setPackage(appConfig.packageName)
-            }
-            resolvedExtras.forEach { (k, v) ->
-                if (k.isNotBlank()) putExtra(k, v)
-            }
-            if (action.launchType != DirectActionLaunchType.BROADCAST) {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        }
+        val intent = buildIntent(
+            packageName = appConfig.packageName,
+            action = action,
+            resolvedUriStr = resolvedUriStr,
+            resolvedExtras = resolvedExtras
+        )
 
         return try {
             if (action.launchType == DirectActionLaunchType.BROADCAST) {
@@ -65,20 +47,48 @@ class CustomAppActionExecutor(private val context: Context) {
                 AppLogger.info("CustomApp", msg)
                 CustomAppActionResult(true, msg, resolvedUriStr.ifBlank { null })
             } else {
-                try {
+                // Verify an EXPORTED activity actually matches this intent before launching so
+                // internal unexported activities (like Google Sheets' DocListManagedDeviceActivity)
+                // never crash with SecurityException: Permission Denial (not exported)!
+                val exportedTarget = findExportedActivity(intent)
+                if (exportedTarget != null) {
+                    intent.component = exportedTarget
                     context.startActivity(intent)
-                } catch (pkgMiss: Exception) {
-                    // Some URI schemes (tel:, mailto:, sms:, https:) route better without strict setPackage
-                    if (resolvedUriStr.isNotBlank()) {
-                        val fallback = Intent(intent).apply { setPackage(null) }
-                        context.startActivity(fallback)
-                    } else {
-                        throw pkgMiss
+                    val msg = "Ran '${action.name}' in ${appConfig.displayName}."
+                    AppLogger.info("CustomApp", "$msg (uri=${resolvedUriStr.take(120)})")
+                    CustomAppActionResult(true, msg, resolvedUriStr.ifBlank { null })
+                } else if (resolvedUriStr.isNotBlank()) {
+                    // Some URI schemes (https://docs.google.com/..., tel:, mailto:, sms:) resolve via Android App Links without strict setPackage
+                    val fallback = Intent(intent).apply {
+                        setPackage(null)
+                        component = null
                     }
+                    val fallbackExported = findExportedActivity(fallback)
+                    if (fallbackExported != null) {
+                        context.startActivity(fallback)
+                        val msg = "Ran '${action.name}' for ${appConfig.displayName}."
+                        AppLogger.info("CustomApp", "$msg (fallback uri=${resolvedUriStr.take(120)})")
+                        CustomAppActionResult(true, msg, resolvedUriStr.ifBlank { null })
+                    } else {
+                        val msg = "${appConfig.displayName} does not expose a public activity for '${action.name}'. " +
+                            "Use Open App + Accessibility screen_action (read_screen/click/type) to control inside ${appConfig.displayName}."
+                        AppLogger.warn("CustomApp", msg)
+                        CustomAppActionResult(false, msg, resolvedUriStr.ifBlank { null })
+                    }
+                } else {
+                    // Fallback: if this app doesn't export ACTION_SEARCH or ACTION_SEND (e.g. Google Sheets),
+                    // open the app cleanly and tell the AI / user to use Accessibility screen control!
+                    val launch = context.packageManager.getLaunchIntentForPackage(appConfig.packageName)?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (launch != null) {
+                        runCatching { context.startActivity(launch) }
+                    }
+                    val msg = "${appConfig.displayName} blocks external '${intent.action}' intents (not exported). " +
+                        "Opened ${appConfig.displayName} instead — use Accessibility screen control (read_screen / click / type) to interact inside it."
+                    AppLogger.warn("CustomApp", msg)
+                    CustomAppActionResult(false, msg, null)
                 }
-                val msg = "Ran '${action.name}' in ${appConfig.displayName}."
-                AppLogger.info("CustomApp", "$msg (uri=${resolvedUriStr.take(120)})")
-                CustomAppActionResult(true, msg, resolvedUriStr.ifBlank { null })
             }
         } catch (e: Exception) {
             val msg = "Failed running '${action.name}' in ${appConfig.displayName}: ${e.message ?: e.javaClass.simpleName}"
@@ -87,8 +97,88 @@ class CustomAppActionExecutor(private val context: Context) {
         }
     }
 
+    private fun findExportedActivity(intent: Intent): ComponentName? {
+        val matches = runCatching {
+            context.packageManager.queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        }.getOrDefault(emptyList())
+        val exported = matches.firstOrNull { ri ->
+            val ai = ri.activityInfo ?: return@firstOrNull false
+            ai.exported && ai.permission == null
+        } ?: return null
+        return ComponentName(exported.activityInfo.packageName, exported.activityInfo.name)
+    }
+
     companion object {
         private val PLACEHOLDER_REGEX = Regex("""\{([a-zA-Z0-9_]+)\}""")
+
+        fun buildIntent(
+            packageName: String,
+            action: DirectAppAction,
+            resolvedUriStr: String,
+            resolvedExtras: Map<String, String>
+        ): Intent {
+            val intentAction = action.intentAction.trim().ifEmpty {
+                when (action.launchType) {
+                    DirectActionLaunchType.VIEW_URI -> Intent.ACTION_VIEW
+                    DirectActionLaunchType.INTENT_ACTION -> Intent.ACTION_VIEW
+                    DirectActionLaunchType.BROADCAST -> "com.assistant.gemini.CUSTOM_ACTION"
+                }
+            }
+
+            return Intent(intentAction).apply {
+                if (resolvedUriStr.isNotBlank()) {
+                    data = Uri.parse(resolvedUriStr)
+                } else if (intentAction == Intent.ACTION_SEND || intentAction == Intent.ACTION_SEND_MULTIPLE) {
+                    // Android requires an explicit MIME type for ACTION_SEND to resolve ANY activity!
+                    type = "text/plain"
+                }
+                if (action.targetComponentClass.isNotBlank()) {
+                    component = ComponentName(packageName, action.targetComponentClass.trim())
+                } else if (packageName.isNotBlank()) {
+                    setPackage(packageName)
+                }
+                resolvedExtras.forEach { (k, v) ->
+                    if (k.isNotBlank()) putExtra(k, v)
+                }
+                if (action.launchType != DirectActionLaunchType.BROADCAST) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+        }
+
+        /**
+         * Returns true if [packageName] actually exposes an exported, permission-free Activity
+         * capable of handling [action] — preventing broken universal templates (like ACTION_SEARCH
+         * or ACTION_SEND on Google Sheets) from being offered!
+         */
+        fun isActionSupportedByPackage(
+            context: Context,
+            packageName: String,
+            action: DirectAppAction
+        ): Boolean {
+            if (action.launchType == DirectActionLaunchType.BROADCAST) return true
+            val sampleParams = extractPlaceholderNames(action).associateWith { "test" }
+            val uri = resolveUriTemplate(action.uriTemplate, sampleParams)
+            val extras = action.extrasTemplates.mapValues { (_, v) -> resolvePlainTemplate(v, sampleParams) }
+            val targeted = buildIntent(packageName, action, uri, extras)
+            val pm = context.packageManager
+            val hasTargeted = runCatching {
+                pm.queryIntentActivities(targeted, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+                    .any { it.activityInfo?.exported == true && it.activityInfo?.permission == null }
+            }.getOrDefault(false)
+            if (hasTargeted) return true
+            if (uri.startsWith("http://") || uri.startsWith("https://")) {
+                val generic = Intent(targeted).apply {
+                    setPackage(null)
+                    component = null
+                }
+                return runCatching {
+                    pm.queryIntentActivities(generic, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+                        .any { it.activityInfo?.exported == true && it.activityInfo?.permission == null }
+                }.getOrDefault(false)
+            }
+            return false
+        }
 
         fun extractPlaceholderNames(action: DirectAppAction): List<String> {
             val found = linkedSetOf<String>()
@@ -124,12 +214,42 @@ class CustomAppActionExecutor(private val context: Context) {
  */
 object DirectAppTemplates {
 
-    fun suggestionsFor(packageName: String, displayName: String): List<DirectAppAction> {
+    fun suggestionsFor(packageName: String, displayName: String, context: Context? = null): List<DirectAppAction> {
         val pkg = packageName.lowercase()
         val name = displayName.lowercase()
         val list = mutableListOf<DirectAppAction>()
 
         when {
+            pkg.contains("editors.sheets") || name == "sheets" || name == "google sheets" -> {
+                list += DirectAppAction(
+                    id = "sheets_new",
+                    name = "Create New Spreadsheet",
+                    description = "Create and open a brand new Google Sheet directly in Sheets.",
+                    launchType = DirectActionLaunchType.VIEW_URI,
+                    uriTemplate = "https://docs.google.com/spreadsheets/create",
+                    intentAction = Intent.ACTION_VIEW
+                )
+                list += DirectAppAction(
+                    id = "sheets_open_id",
+                    name = "Open Spreadsheet by ID",
+                    description = "Open a specific Google Sheet using its spreadsheet ID.",
+                    launchType = DirectActionLaunchType.VIEW_URI,
+                    uriTemplate = "https://docs.google.com/spreadsheets/d/{sheet_id}/edit",
+                    intentAction = Intent.ACTION_VIEW
+                )
+            }
+
+            pkg.contains("editors.docs") || name == "docs" || name == "google docs" -> {
+                list += DirectAppAction(
+                    id = "docs_new",
+                    name = "Create New Google Doc",
+                    description = "Create and open a new Google Document directly in Docs.",
+                    launchType = DirectActionLaunchType.VIEW_URI,
+                    uriTemplate = "https://docs.google.com/document/create",
+                    intentAction = Intent.ACTION_VIEW
+                )
+            }
+
             pkg.contains("whatsapp") -> {
                 list += DirectAppAction(
                     id = "wa_send",
@@ -250,23 +370,30 @@ object DirectAppTemplates {
             }
         }
 
-        // Universal direct templates available for ANY installed Android app
-        list += DirectAppAction(
-            id = "share_text_${pkg.hashCode()}",
-            name = "Share Text Into $displayName",
-            description = "Send plain text directly into $displayName via Android ACTION_SEND.",
-            launchType = DirectActionLaunchType.INTENT_ACTION,
-            intentAction = Intent.ACTION_SEND,
-            extrasTemplates = mapOf(Intent.EXTRA_TEXT to "{text}")
+        // Universal templates: only suggest them when context confirms the target app actually exports them!
+        val universal = listOf(
+            DirectAppAction(
+                id = "share_text_${pkg.hashCode()}",
+                name = "Share Text Into $displayName",
+                description = "Send plain text directly into $displayName via Android ACTION_SEND (text/plain).",
+                launchType = DirectActionLaunchType.INTENT_ACTION,
+                intentAction = Intent.ACTION_SEND,
+                extrasTemplates = mapOf(Intent.EXTRA_TEXT to "{text}")
+            ),
+            DirectAppAction(
+                id = "search_in_${pkg.hashCode()}",
+                name = "Search Inside $displayName",
+                description = "Send an Android ACTION_SEARCH query directly into $displayName.",
+                launchType = DirectActionLaunchType.INTENT_ACTION,
+                intentAction = Intent.ACTION_SEARCH,
+                extrasTemplates = mapOf("query" to "{query}")
+            )
         )
-        list += DirectAppAction(
-            id = "search_in_${pkg.hashCode()}",
-            name = "Search Inside $displayName",
-            description = "Send an Android ACTION_SEARCH query directly into $displayName.",
-            launchType = DirectActionLaunchType.INTENT_ACTION,
-            intentAction = Intent.ACTION_SEARCH,
-            extrasTemplates = mapOf("query" to "{query}")
-        )
+        universal.forEach { tpl ->
+            if (context == null || CustomAppActionExecutor.isActionSupportedByPackage(context, packageName, tpl)) {
+                list += tpl
+            }
+        }
 
         return list
     }

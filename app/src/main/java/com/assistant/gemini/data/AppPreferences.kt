@@ -600,6 +600,65 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_CUTOUT_ASSISTANT_COLOR, "BLUE") ?: "BLUE"
         set(value) = prefs.edit().putString(KEY_CUTOUT_ASSISTANT_COLOR, value.uppercase()).apply()
 
+    var cutoutPillWidthDp: Int
+        get() = prefs.getInt(KEY_CUTOUT_PILL_WIDTH_DP, DEFAULT_CUTOUT_PILL_WIDTH_DP).coerceIn(200, 360)
+        set(value) = prefs.edit().putInt(KEY_CUTOUT_PILL_WIDTH_DP, value.coerceIn(200, 360)).apply()
+
+    var cutoutPillHeightDp: Int
+        get() = prefs.getInt(KEY_CUTOUT_PILL_HEIGHT_DP, DEFAULT_CUTOUT_PILL_HEIGHT_DP).coerceIn(36, 68)
+        set(value) = prefs.edit().putInt(KEY_CUTOUT_PILL_HEIGHT_DP, value.coerceIn(36, 68)).apply()
+
+    var cutoutPillTopOffsetDp: Int
+        get() = prefs.getInt(KEY_CUTOUT_PILL_TOP_OFFSET_DP, DEFAULT_CUTOUT_PILL_TOP_OFFSET_DP).coerceIn(0, 120)
+        set(value) = prefs.edit().putInt(KEY_CUTOUT_PILL_TOP_OFFSET_DP, value.coerceIn(0, 120)).apply()
+
+    var cutoutPillCenterGapDp: Int
+        get() = prefs.getInt(KEY_CUTOUT_PILL_CENTER_GAP_DP, DEFAULT_CUTOUT_PILL_CENTER_GAP_DP).coerceIn(0, 90)
+        set(value) = prefs.edit().putInt(KEY_CUTOUT_PILL_CENTER_GAP_DP, value.coerceIn(0, 90)).apply()
+
+    fun resetCutoutPillDimensions() {
+        cutoutPillWidthDp = DEFAULT_CUTOUT_PILL_WIDTH_DP
+        cutoutPillHeightDp = DEFAULT_CUTOUT_PILL_HEIGHT_DP
+        cutoutPillTopOffsetDp = DEFAULT_CUTOUT_PILL_TOP_OFFSET_DP
+        cutoutPillCenterGapDp = DEFAULT_CUTOUT_PILL_CENTER_GAP_DP
+    }
+
+    // --- Per-Bubble Individual Size, Color & Opacity ---
+
+    fun getBubbleSizeDp(bubbleId: String): Int =
+        prefs.getInt("bubble_size_dp_$bubbleId", DEFAULT_BUBBLE_SIZE_DP).coerceIn(MIN_BUBBLE_SIZE_DP, MAX_BUBBLE_SIZE_DP)
+
+    fun saveBubbleSizeDp(bubbleId: String, sizeDp: Int) {
+        prefs.edit().putInt("bubble_size_dp_$bubbleId", sizeDp.coerceIn(MIN_BUBBLE_SIZE_DP, MAX_BUBBLE_SIZE_DP)).apply()
+    }
+
+    fun getBubbleColorArgb(bubbleId: String): Int? {
+        val key = "bubble_color_argb_$bubbleId"
+        return if (prefs.contains(key)) prefs.getInt(key, 0) else null
+    }
+
+    fun saveBubbleColorArgb(bubbleId: String, argb: Int?) {
+        val editor = prefs.edit()
+        val key = "bubble_color_argb_$bubbleId"
+        if (argb == null) editor.remove(key) else editor.putInt(key, argb)
+        editor.apply()
+    }
+
+    fun getBubbleAlphaPercent(bubbleId: String): Int =
+        prefs.getInt("bubble_alpha_pct_$bubbleId", DEFAULT_BUBBLE_ALPHA_PCT).coerceIn(45, 100)
+
+    fun saveBubbleAlphaPercent(bubbleId: String, percent: Int) {
+        prefs.edit().putInt("bubble_alpha_pct_$bubbleId", percent.coerceIn(45, 100)).apply()
+    }
+
+    fun resetBubbleCustomization(bubbleId: String) {
+        prefs.edit()
+            .remove("bubble_size_dp_$bubbleId")
+            .remove("bubble_color_argb_$bubbleId")
+            .remove("bubble_alpha_pct_$bubbleId")
+            .apply()
+    }
+
     // --- Pixel Watch / Wear OS Zero-Sideload Companion Bridge ---
 
     var wearCompanionEnabled: Boolean
@@ -840,8 +899,21 @@ class AppPreferences(context: Context) {
         private const val KEY_OSMAND_QUICK_FAVORITES_JSON = "osmand_quick_favorites_json"
         private const val KEY_ASK_DISAMBIGUATION = "ask_disambiguation_enabled"
         private const val KEY_BG_VOICE_NO_FOCUS_STEAL = "bg_voice_no_focus_steal"
+        const val DEFAULT_CUTOUT_PILL_WIDTH_DP = 276
+        const val DEFAULT_CUTOUT_PILL_HEIGHT_DP = 46
+        const val DEFAULT_CUTOUT_PILL_TOP_OFFSET_DP = 38
+        const val DEFAULT_CUTOUT_PILL_CENTER_GAP_DP = 34
+        const val DEFAULT_BUBBLE_SIZE_DP = 56
+        const val MIN_BUBBLE_SIZE_DP = 40
+        const val MAX_BUBBLE_SIZE_DP = 96
+        const val DEFAULT_BUBBLE_ALPHA_PCT = 92
+
         private const val KEY_CUTOUT_PILL_ENABLED = "cutout_pill_enabled"
         private const val KEY_CUTOUT_ASSISTANT_COLOR = "cutout_assistant_color"
+        private const val KEY_CUTOUT_PILL_WIDTH_DP = "cutout_pill_width_dp"
+        private const val KEY_CUTOUT_PILL_HEIGHT_DP = "cutout_pill_height_dp"
+        private const val KEY_CUTOUT_PILL_TOP_OFFSET_DP = "cutout_pill_top_offset_dp"
+        private const val KEY_CUTOUT_PILL_CENTER_GAP_DP = "cutout_pill_center_gap_dp"
         private const val KEY_WEAR_COMPANION_ENABLED = "wear_companion_enabled"
         private const val KEY_WEAR_SPEAK_ON_PHONE = "wear_speak_on_phone"
     }

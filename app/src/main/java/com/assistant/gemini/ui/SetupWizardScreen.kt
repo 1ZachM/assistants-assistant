@@ -351,12 +351,11 @@ fun SetupWizardScreen(
                             OutlinedButton(onClick = { openUrl(context, "https://my.telegram.org") }) {
                                 Text("Open my.telegram.org")
                             }
-                            OutlinedTextField(
+                            SecretTextField(
                                 value = tdApiIdText,
                                 onValueChange = { tdApiIdText = it.filter { ch -> ch.isDigit() } },
-                                label = { Text("Telegram api_id") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                singleLine = true,
+                                label = "Telegram api_id",
+                                keyboardType = KeyboardType.NumberPassword,
                                 modifier = Modifier.fillMaxWidth()
                             )
                             SecretTextField(

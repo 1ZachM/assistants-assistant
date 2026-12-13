@@ -51,7 +51,21 @@ class CustomAppActionExecutorTest {
         val spotifyTemplates = DirectAppTemplates.suggestionsFor("com.spotify.music", "Spotify")
         assertTrue(spotifyTemplates.any { it.intentAction == "android.media.action.MEDIA_PLAY_FROM_SEARCH" })
 
+        val sheetsTemplates = DirectAppTemplates.suggestionsFor("com.google.android.apps.docs.editors.sheets", "Sheets")
+        assertTrue(sheetsTemplates.any { it.uriTemplate.contains("docs.google.com/spreadsheets/create") })
+        assertTrue(sheetsTemplates.any { it.uriTemplate.contains("docs.google.com/spreadsheets/d/{sheet_id}/edit") })
+
         val genericTemplates = DirectAppTemplates.suggestionsFor("com.example.custom", "My Custom App")
         assertTrue(genericTemplates.isNotEmpty())
+    }
+
+    @Test
+    fun bubbleTextScalesProportionallyWithBubbleSize() {
+        val small = com.assistant.gemini.overlay.FloatingBubbleOverlayService.computeTextSp(40)
+        val medium = com.assistant.gemini.overlay.FloatingBubbleOverlayService.computeTextSp(56)
+        val large = com.assistant.gemini.overlay.FloatingBubbleOverlayService.computeTextSp(96)
+        assertTrue(small >= 9f)
+        assertTrue(medium > small)
+        assertTrue(large > medium && large <= 18f)
     }
 }

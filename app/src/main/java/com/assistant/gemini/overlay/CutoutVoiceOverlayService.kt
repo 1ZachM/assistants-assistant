@@ -16,10 +16,14 @@ import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
@@ -42,29 +46,32 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.sin
 
 /**
- * Dynamic oblong overlay pill centered cleanly around the top front-camera cutout!
+ * Dynamic re-sizeable oblong overlay pill positioned cleanly around (or just beneath) the top
+ * front-camera cutout!
  *
- * Visual feedback without ever stealing focus from the current app (`FLAG_NOT_FOCUSABLE`):
- * - **Green gentle waveform** when listening to your voice (driven by real mic RMS dB).
+ * Visual & interactive features without ever stealing focus (`FLAG_NOT_FOCUSABLE`):
+ * - **Live re-sizeable** Width, Height, Top Offset (Y), and Camera Center Gap via Settings sliders
+ *   OR vertical drag right on the pill!
+ * - **Green gentle waveform** when listening to your voice (driven by live mic RMS dB).
  * - **Blue / Red / Violet gentle waveform** when the assistant is speaking (TTS).
- * - **Amber shimmer** when thinking or running a tool.
- * - **Tap the pill** to interrupt TTS & speak immediately (long-press to open the main app).
- * - **Tap the "✕" button** on the right end to immediately kill the voice session & hide the pill.
- *
- * Also holds a lightweight `FOREGROUND_SERVICE_TYPE_MICROPHONE` notification while active so
- * Android 14–16 never revokes background mic access when moving between apps during conversation mode!
+ * - **Generous, rock-solid "✕" stop button** on the right end that kills the active voice session
+ *   and dismisses the pill immediately on tap.
+ * - **Tap the waveform** to interrupt TTS & speak immediately; **long-press** to bring the app forward.
  */
 class CutoutVoiceOverlayService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var windowManager: WindowManager
     private var pillContainer: LinearLayout? = null
+    private var pillParams: WindowManager.LayoutParams? = null
     private var leftWaveform: CutoutWaveformView? = null
+    private var centerSpacer: FrameLayout? = null
     private var rightWaveform: CutoutWaveformView? = null
-    private var statusBadge: TextView? = null
+    private var closeButton: TextView? = null
     private var pillBackground: GradientDrawable? = null
     private var isCollecting = false
 
@@ -72,6 +79,7 @@ class CutoutVoiceOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         ensureNotificationChannel()
     }
@@ -82,11 +90,16 @@ class CutoutVoiceOverlayService : Service() {
             return START_NOT_STICKY
         }
 
+        activeInstance = this
         val app = application as AssistantApp
         startMicrophoneForegroundIfPossible()
 
-        if (Settings.canDrawOverlays(this) && pillContainer == null) {
-            attachCutoutPill(app)
+        if (Settings.canDrawOverlays(this)) {
+            if (pillContainer == null) {
+                attachCutoutPill(app)
+            } else {
+                applyLayoutFromPreferences(app)
+            }
         }
 
         if (!isCollecting) {
@@ -103,15 +116,18 @@ class CutoutVoiceOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
         leftWaveform?.stopAnimation()
         rightWaveform?.stopAnimation()
         pillContainer?.let { view ->
             runCatching { windowManager.removeView(view) }
         }
         pillContainer = null
+        pillParams = null
         leftWaveform = null
+        centerSpacer = null
         rightWaveform = null
-        statusBadge = null
+        closeButton = null
         scope.cancel()
         _isRunning.value = false
         super.onDestroy()
@@ -130,7 +146,6 @@ class CutoutVoiceOverlayService : Service() {
                 startForeground(NOTIFICATION_ID, notification)
             }
         }.onFailure { err ->
-            // Still allow overlay window to render even if Android restricted FGS promotion
             AppLogger.warn("CutoutPill", "Could not promote cutout service to mic FGS: ${err.message}")
         }
     }
@@ -144,13 +159,13 @@ class CutoutVoiceOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val pillWidthPx = (242 * dp).toInt()
-        val pillHeightPx = (38 * dp).toInt()
-        val topOffsetPx = (6 * dp).toInt()
+        val widthPx = (app.preferences.cutoutPillWidthDp * dp).toInt()
+        val heightPx = (app.preferences.cutoutPillHeightDp * dp).toInt()
+        val topOffsetPx = (app.preferences.cutoutPillTopOffsetDp * dp).toInt()
 
         val params = WindowManager.LayoutParams(
-            pillWidthPx,
-            pillHeightPx,
+            widthPx,
+            heightPx,
             overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -166,12 +181,13 @@ class CutoutVoiceOverlayService : Service() {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+        pillParams = params
 
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = pillHeightPx / 2f
+            cornerRadius = heightPx / 2f
             setColor(Color.parseColor("#EC0B1120"))
-            setStroke((1.5f * dp).toInt().coerceAtLeast(2), Color.parseColor("#22C55E"))
+            setStroke((1.8f * dp).toInt().coerceAtLeast(2), Color.parseColor("#22C55E"))
         }
         pillBackground = bg
 
@@ -180,83 +196,78 @@ class CutoutVoiceOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
             background = bg
             elevation = 12 * dp
-            setPadding((10 * dp).toInt(), (4 * dp).toInt(), (6 * dp).toInt(), (4 * dp).toInt())
+            setPadding((10 * dp).toInt(), (3 * dp).toInt(), (4 * dp).toInt(), (3 * dp).toInt())
         }
 
-        // Left wing: gentle animated waveform (to the left of the front camera punch-hole)
+        // Left wing: gentle animated waveform
         val leftWave = CutoutWaveformView(this, phaseOffset = 0f).apply {
-            layoutParams = LinearLayout.LayoutParams((70 * dp).toInt(), (24 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.15f)
         }
         leftWaveform = leftWave
 
-        // Center cutout clearance zone (wraps the front camera lens cleanly; displays short status/countdown if needed)
-        val centerSpacer = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
-        }
-        val badge = TextView(this).apply {
-            gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
-            setTextColor(Color.parseColor("#CBD5E1"))
-            text = ""
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
+        // Center cutout clearance zone (also acts as vertical drag handle!)
+        val spacer = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                (app.preferences.cutoutPillCenterGapDp * dp).toInt(),
+                LinearLayout.LayoutParams.MATCH_PARENT
             )
         }
-        statusBadge = badge
-        centerSpacer.addView(badge)
+        centerSpacer = spacer
 
-        // Right wing: mirror waveform + crisp "✕" kill button
+        // Right wing: mirror waveform
         val rightWave = CutoutWaveformView(this, phaseOffset = 1.8f).apply {
-            layoutParams = LinearLayout.LayoutParams((44 * dp).toInt(), (24 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.85f)
         }
         rightWaveform = rightWave
 
+        // Generous, high-contrast "✕" stop button that is ALWAYS tappable
+        val closePx = (heightPx - (6 * dp).toInt()).coerceIn((34 * dp).toInt(), (56 * dp).toInt())
         val closeBtnBg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#33EF4444"))
-            setStroke((1 * dp).toInt().coerceAtLeast(1), Color.parseColor("#99EF4444"))
+            setColor(Color.parseColor("#CCDC2626"))
+            setStroke((1.5f * dp).toInt().coerceAtLeast(2), Color.parseColor("#FCA5A5"))
         }
         val closeBtn = TextView(this).apply {
             text = "✕"
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setTextColor(Color.parseColor("#FCA5A5"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(Color.WHITE)
             background = closeBtnBg
-            contentDescription = "Kill voice assistant service"
-            layoutParams = LinearLayout.LayoutParams((28 * dp).toInt(), (28 * dp).toInt()).apply {
+            isClickable = true
+            isFocusable = false
+            contentDescription = "Stop voice assistant"
+            layoutParams = LinearLayout.LayoutParams(closePx, closePx).apply {
                 marginStart = (6 * dp).toInt()
             }
-            setOnClickListener {
-                app.voiceController.killActiveSession()
+            setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.alpha = 0.72f
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        v.alpha = 1f
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        app.voiceController.killActiveSession()
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        v.alpha = 1f
+                        true
+                    }
+                    else -> true
+                }
             }
         }
+        closeButton = closeBtn
 
-        // Tap anywhere on the pill body (left/center/right wave) to interrupt TTS & speak immediately;
-        // long-press to bring Assistant's Assistant forward if desired.
-        val bodyClick = View.OnClickListener {
-            app.voiceController.interruptAndListen()
-        }
-        val bodyLongClick = View.OnLongClickListener {
-            val openIntent = Intent(this, MainActivity::class.java).apply {
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                )
-            }
-            runCatching { startActivity(openIntent) }
-            true
-        }
-        leftWave.setOnClickListener(bodyClick)
-        leftWave.setOnLongClickListener(bodyLongClick)
-        centerSpacer.setOnClickListener(bodyClick)
-        centerSpacer.setOnLongClickListener(bodyLongClick)
-        rightWave.setOnClickListener(bodyClick)
-        rightWave.setOnLongClickListener(bodyLongClick)
+        // Attach tap (interrupt/listen), long-press (open app), and vertical drag (reposition Y) to pill body
+        attachInteractiveBodyTouch(app, leftWave, dp)
+        attachInteractiveBodyTouch(app, spacer, dp)
+        attachInteractiveBodyTouch(app, rightWave, dp)
 
         container.addView(leftWave)
-        container.addView(centerSpacer)
+        container.addView(spacer)
         container.addView(rightWave)
         container.addView(closeBtn)
 
@@ -271,11 +282,111 @@ class CutoutVoiceOverlayService : Service() {
         }
     }
 
+    private fun attachInteractiveBodyTouch(app: AssistantApp, view: View, dp: Float) {
+        val touchSlop = 10 * dp
+        val handler = Handler(Looper.getMainLooper())
+        var startY = 0
+        var touchStartY = 0f
+        var touchStartX = 0f
+        var dragged = false
+        var longPressed = false
+
+        val longPressRunnable = Runnable {
+            longPressed = true
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            val openIntent = Intent(this, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                )
+            }
+            runCatching { startActivity(openIntent) }
+        }
+
+        view.setOnTouchListener { _, event ->
+            val params = pillParams ?: return@setOnTouchListener false
+            val container = pillContainer ?: return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startY = params.y
+                    touchStartY = event.rawY
+                    touchStartX = event.rawX
+                    dragged = false
+                    longPressed = false
+                    handler.postDelayed(longPressRunnable, 550L)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = event.rawY - touchStartY
+                    val dx = event.rawX - touchStartX
+                    if (abs(dy) > touchSlop || abs(dx) > touchSlop) {
+                        handler.removeCallbacks(longPressRunnable)
+                        dragged = true
+                    }
+                    if (dragged) {
+                        val maxYPx = (120 * dp).toInt()
+                        params.y = (startY + dy).toInt().coerceIn(0, maxYPx)
+                        runCatching { windowManager.updateViewLayout(container, params) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    handler.removeCallbacks(longPressRunnable)
+                    if (dragged) {
+                        val savedDp = (params.y / dp).toInt().coerceIn(0, 120)
+                        app.preferences.cutoutPillTopOffsetDp = savedDp
+                    } else if (!longPressed) {
+                        app.voiceController.interruptAndListen()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(longPressRunnable)
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    internal fun applyLayoutFromPreferences(app: AssistantApp) {
+        val container = pillContainer ?: return
+        val params = pillParams ?: return
+        val dp = resources.displayMetrics.density
+        val widthPx = (app.preferences.cutoutPillWidthDp * dp).toInt()
+        val heightPx = (app.preferences.cutoutPillHeightDp * dp).toInt()
+        val topOffsetPx = (app.preferences.cutoutPillTopOffsetDp * dp).toInt()
+        val gapPx = (app.preferences.cutoutPillCenterGapDp * dp).toInt()
+
+        params.width = widthPx
+        params.height = heightPx
+        params.y = topOffsetPx
+        pillBackground?.cornerRadius = heightPx / 2f
+
+        centerSpacer?.layoutParams = LinearLayout.LayoutParams(
+            gapPx,
+            LinearLayout.LayoutParams.MATCH_PARENT
+        )
+
+        val closePx = (heightPx - (6 * dp).toInt()).coerceIn((34 * dp).toInt(), (56 * dp).toInt())
+        closeButton?.layoutParams = LinearLayout.LayoutParams(closePx, closePx).apply {
+            marginStart = (6 * dp).toInt()
+        }
+        closeButton?.setTextSize(TypedValue.COMPLEX_UNIT_SP, (app.preferences.cutoutPillHeightDp * 0.33f).coerceIn(13f, 20f))
+
+        runCatching {
+            windowManager.updateViewLayout(container, params)
+            container.requestLayout()
+        }
+        updatePillVisuals(app, app.voiceController.overlayState.value)
+    }
+
     private fun updatePillVisuals(app: AssistantApp, state: VoiceOverlayState) {
         val assistantColor = when (app.preferences.cutoutAssistantColor.uppercase()) {
             "RED" -> Color.parseColor("#F87171")
             "VIOLET", "PURPLE" -> Color.parseColor("#A78BFA")
-            else -> Color.parseColor("#38BDF8") // Calm luminous sky-blue default
+            else -> Color.parseColor("#38BDF8")
         }
         val listeningGreen = Color.parseColor("#22C55E")
         val thinkingAmber = Color.parseColor("#FBBF24")
@@ -289,12 +400,11 @@ class CutoutVoiceOverlayService : Service() {
         }
 
         val dp = resources.displayMetrics.density
-        pillBackground?.setStroke((1.5f * dp).toInt().coerceAtLeast(2), activeColor)
+        pillBackground?.setStroke((1.8f * dp).toInt().coerceAtLeast(2), activeColor)
 
         val targetAmplitude = when {
             state.isPreview -> 0.65f
             state.phase == VoiceSessionPhase.LISTENING || state.phase == VoiceSessionPhase.FOLLOW_UP -> {
-                // Smoothly scale mic RMS (0..12 dB) while keeping a gentle visible breathing wave
                 (0.28f + (state.rmsDb / 10f) * 0.72f).coerceIn(0.26f, 1.0f)
             }
             state.phase == VoiceSessionPhase.SPEAKING -> 0.78f
@@ -312,13 +422,6 @@ class CutoutVoiceOverlayService : Service() {
 
         leftWaveform?.updateStyle(color = activeColor, amplitude = targetAmplitude, speed = waveSpeed)
         rightWaveform?.updateStyle(color = activeColor, amplitude = targetAmplitude * 0.9f, speed = waveSpeed)
-
-        // Keep center clean over camera lens; only show tiny badge when needed
-        statusBadge?.text = when {
-            state.isPreview -> ""
-            state.phase == VoiceSessionPhase.FOLLOW_UP && state.followUpRemainingSec > 0 -> ""
-            else -> ""
-        }
     }
 
     private fun ensureNotificationChannel() {
@@ -356,7 +459,7 @@ class CutoutVoiceOverlayService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mic)
             .setContentTitle("Assistant voice active in background")
-            .setContentText("Tap X on the top camera pill to stop listening")
+            .setContentText("Tap ✕ on the top voice pill to stop listening")
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(openIntent)
@@ -368,6 +471,10 @@ class CutoutVoiceOverlayService : Service() {
         private const val CHANNEL_ID = "cutout_voice_overlay_channel"
         private const val NOTIFICATION_ID = 4108
         private const val ACTION_HIDE = "com.assistant.gemini.overlay.ACTION_HIDE_CUTOUT_PILL"
+
+        @Volatile
+        private var activeInstance: CutoutVoiceOverlayService? = null
+        private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -381,8 +488,14 @@ class CutoutVoiceOverlayService : Service() {
                     context.startService(intent)
                 }
             }.onFailure {
-                // Fallback to regular service start if FGS from background is restricted
                 runCatching { context.startService(intent) }
+            }
+        }
+
+        fun refreshLiveLayout(context: Context) {
+            val app = context.applicationContext as? AssistantApp ?: return
+            mainHandler.post {
+                activeInstance?.applyLayoutFromPreferences(app)
             }
         }
 
@@ -397,7 +510,7 @@ class CutoutVoiceOverlayService : Service() {
 
 /**
  * Lightweight 60fps-capable gentle vertical waveform view rendered directly onto Canvas inside
- * the camera-cutout oblong pill (zero Compose overhead in a WindowManager overlay).
+ * the camera-cutout oblong pill.
  */
 private class CutoutWaveformView(
     context: Context,
@@ -447,17 +560,17 @@ private class CutoutWaveformView(
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val barCount = if (w > h * 2.2f) 7 else 5
+        val barCount = if (w > h * 1.9f) 7 else 5
         val spacing = w / (barCount * 2f)
         val barWidth = (spacing * 1.15f).coerceAtLeast(3f)
         val step = w / barCount
         val centerY = h / 2f
-        val minH = h * 0.18f
-        val maxH = h * 0.88f
+        val minH = h * 0.16f
+        val maxH = h * 0.72f
 
         for (i in 0 until barCount) {
-            val normPos = (i.toFloat() / (barCount - 1).coerceAtLeast(1)) * 2f - 1f // -1..1
-            val envelope = (1f - normPos * normPos * 0.45f) // Tapered gentle edges
+            val normPos = (i.toFloat() / (barCount - 1).coerceAtLeast(1)) * 2f - 1f
+            val envelope = (1f - normPos * normPos * 0.45f)
             val wave1 = (sin((phase + i * 0.85f).toDouble()).toFloat() + 1f) * 0.5f
             val wave2 = (sin((phase * 0.65f - i * 0.55f).toDouble()).toFloat() + 1f) * 0.5f
             val combined = (wave1 * 0.65f + wave2 * 0.35f) * envelope * smoothedAmplitude
