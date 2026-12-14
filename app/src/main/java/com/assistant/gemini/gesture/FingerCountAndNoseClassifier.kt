@@ -46,18 +46,23 @@ class FingerCountAndNoseClassifier(
             field = value.coerceIn(0.25f, 2.0f)
         }
 
+    @Volatile
+    var ridingProfile: RidingGestureProfile = RidingGestureProfile()
+
     private var lastCandidate: HandGestureType? = null
     private var consecutiveCount: Int = 0
     private var lastTriggerMs: Long? = null
+    private var smoothedLandmarks: List<NormalizedPoint>? = null
 
     fun reset() {
         lastCandidate = null
         consecutiveCount = 0
+        smoothedLandmarks = null
     }
 
     /**
      * Evaluates a single frame's 21 normalized hand landmarks plus optional normalized nose anchor.
-     * Emits a gesture once held steadily for the sensitivity-adjusted frame count.
+     * Emits a gesture once held steadily for the sensitivity & vibration-damping adjusted frame count.
      */
     fun processLandmarks(
         landmarks: List<NormalizedPoint>,
@@ -75,9 +80,20 @@ class FingerCountAndNoseClassifier(
             return null
         }
 
-        val candidate = classifySingleFrame(landmarks, noseAnchor, sensitivity)
+        val profile = ridingProfile
+        val damping = profile.clampedDamping
+        val effectiveLandmarks = smoothLandmarks(landmarks, damping)
+
+        val candidate = classifySingleFrame(
+            landmarks = effectiveLandmarks,
+            noseAnchor = noseAnchor,
+            sensitivity = sensitivity,
+            glovesMode = profile.glovesMode,
+            helmetMode = profile.helmetMode
+        )
         if (candidate == null) {
-            reset()
+            lastCandidate = null
+            consecutiveCount = 0
             return null
         }
 
@@ -88,7 +104,7 @@ class FingerCountAndNoseClassifier(
             consecutiveCount = 1
         }
 
-        val effectiveHoldFrames = effectiveHoldFramesFor(holdFramesRequired, sensitivity)
+        val effectiveHoldFrames = effectiveHoldFramesFor(holdFramesRequired, sensitivity, damping)
         if (consecutiveCount >= effectiveHoldFrames) {
             lastTriggerMs = timestampMs
             reset()
@@ -96,6 +112,30 @@ class FingerCountAndNoseClassifier(
         }
 
         return null
+    }
+
+    private fun smoothLandmarks(
+        raw: List<NormalizedPoint>,
+        damping: Float
+    ): List<NormalizedPoint> {
+        if (damping <= 0.05f) {
+            smoothedLandmarks = raw
+            return raw
+        }
+        val prev = smoothedLandmarks
+        if (prev == null || prev.size != raw.size) {
+            smoothedLandmarks = raw
+            return raw
+        }
+        val alpha = (1.0f - 0.58f * damping).coerceIn(0.32f, 1.0f)
+        val out = List(raw.size) { i ->
+            NormalizedPoint(
+                x = prev[i].x + alpha * (raw[i].x - prev[i].x),
+                y = prev[i].y + alpha * (raw[i].y - prev[i].y)
+            )
+        }
+        smoothedLandmarks = out
+        return out
     }
 
     companion object {
@@ -113,11 +153,19 @@ class FingerCountAndNoseClassifier(
         private const val PINKY_PIP = 18
         private const val PINKY_TIP = 20
 
-        fun effectiveHoldFramesFor(baseFrames: Int, sensitivity: Float): Int = when {
-            sensitivity >= 1.55f -> (baseFrames - 1).coerceAtLeast(2)
-            sensitivity <= 0.55f -> (baseFrames + 2).coerceAtMost(6)
-            sensitivity <= 0.80f -> (baseFrames + 1).coerceAtMost(5)
-            else -> baseFrames
+        fun effectiveHoldFramesFor(
+            baseFrames: Int,
+            sensitivity: Float,
+            vibrationDamping: Float = 0f
+        ): Int {
+            val sensFrames = when {
+                sensitivity >= 1.55f -> (baseFrames - 1).coerceAtLeast(2)
+                sensitivity <= 0.55f -> (baseFrames + 2).coerceAtMost(6)
+                sensitivity <= 0.80f -> (baseFrames + 1).coerceAtMost(5)
+                else -> baseFrames
+            }
+            val dampingExtra = (vibrationDamping.coerceIn(0f, 1f) * 2.2f).toInt()
+            return (sensFrames + dampingExtra).coerceIn(2, 7)
         }
 
         fun distance(a: NormalizedPoint, b: NormalizedPoint): Float =
@@ -126,40 +174,55 @@ class FingerCountAndNoseClassifier(
         fun isFingerExtended(
             landmarks: List<NormalizedPoint>,
             tipIdx: Int,
-            pipIdx: Int
+            pipIdx: Int,
+            glovesMode: Boolean = false
         ): Boolean {
             val wrist = landmarks[WRIST]
             val tipDist = distance(landmarks[tipIdx], wrist)
             val pipDist = distance(landmarks[pipIdx], wrist)
-            return tipDist > pipDist * 1.16f
+            // Thick leather / armored riding gloves reduce apparent tip-to-PIP extension ratio
+            val ratio = if (glovesMode) 1.08f else 1.16f
+            return tipDist > pipDist * ratio
         }
 
-        fun isThumbExtended(landmarks: List<NormalizedPoint>): Boolean {
+        fun isThumbExtended(
+            landmarks: List<NormalizedPoint>,
+            glovesMode: Boolean = false
+        ): Boolean {
             val thumbTip = landmarks[THUMB_TIP]
             val thumbIp = landmarks[THUMB_IP]
             val indexMcp = landmarks[INDEX_MCP]
             val pinkyMcp = landmarks[PINKY_MCP]
-            val awayFromPinky = distance(thumbTip, pinkyMcp) > distance(thumbIp, pinkyMcp) * 1.12f
-            val awayFromIndex = distance(thumbTip, indexMcp) > distance(thumbIp, indexMcp) * 1.05f
+            val pinkyRatio = if (glovesMode) 1.05f else 1.12f
+            val indexRatio = if (glovesMode) 1.01f else 1.05f
+            val awayFromPinky = distance(thumbTip, pinkyMcp) > distance(thumbIp, pinkyMcp) * pinkyRatio
+            val awayFromIndex = distance(thumbTip, indexMcp) > distance(thumbIp, indexMcp) * indexRatio
             return awayFromPinky && awayFromIndex
         }
 
         fun extractFingerPoseMask(
             landmarks: List<NormalizedPoint>,
             noseAnchor: NoseFaceAnchor?,
-            sensitivity: Float = 1.0f
+            sensitivity: Float = 1.0f,
+            glovesMode: Boolean = false,
+            helmetMode: Boolean = false
         ): FingerPoseMask {
             if (landmarks.size < 21) {
                 return FingerPoseMask(false, false, false, false, false, false)
             }
-            val thumb = isThumbExtended(landmarks)
-            val index = isFingerExtended(landmarks, INDEX_TIP, INDEX_PIP)
-            val middle = isFingerExtended(landmarks, MIDDLE_TIP, MIDDLE_PIP)
-            val ring = isFingerExtended(landmarks, RING_TIP, RING_PIP)
-            val pinky = isFingerExtended(landmarks, PINKY_TIP, PINKY_PIP)
+            val thumb = isThumbExtended(landmarks, glovesMode)
+            val index = isFingerExtended(landmarks, INDEX_TIP, INDEX_PIP, glovesMode)
+            val middle = isFingerExtended(landmarks, MIDDLE_TIP, MIDDLE_PIP, glovesMode)
+            val ring = isFingerExtended(landmarks, RING_TIP, RING_PIP, glovesMode)
+            val pinky = isFingerExtended(landmarks, PINKY_TIP, PINKY_PIP, glovesMode)
             val nearNose = if (noseAnchor != null) {
                 val scale = sensitivity.coerceIn(0.6f, 1.5f)
-                val radius = (noseAnchor.faceWidthNorm * 0.36f * scale).coerceIn(0.05f, 0.28f)
+                val gearScale = when {
+                    helmetMode && glovesMode -> 1.50f
+                    helmetMode || glovesMode -> 1.35f
+                    else -> 1.0f
+                }
+                val radius = (noseAnchor.faceWidthNorm * 0.36f * scale * gearScale).coerceIn(0.05f, 0.36f)
                 distance(landmarks[INDEX_TIP], noseAnchor.nose) <= radius
             } else {
                 false
@@ -170,34 +233,41 @@ class FingerCountAndNoseClassifier(
         /**
          * Returns the exact count of extended fingers (0..5), rotation-invariant.
          */
-        fun countExtendedFingers(landmarks: List<NormalizedPoint>): Int {
+        fun countExtendedFingers(
+            landmarks: List<NormalizedPoint>,
+            glovesMode: Boolean = false
+        ): Int {
             if (landmarks.size < 21) return 0
-            return extractFingerPoseMask(landmarks, null).extendedCount
+            return extractFingerPoseMask(landmarks, null, glovesMode = glovesMode).extendedCount
         }
 
         /**
          * Returns true when ONLY the index finger is extended (1 finger) AND its fingertip is
-         * touching / right in front of the user's nose landmark.
+         * touching / right in front of the user's nose (or helmet visor) landmark.
          */
         fun isOneFingerTouchingNose(
             landmarks: List<NormalizedPoint>,
             noseAnchor: NoseFaceAnchor?,
-            sensitivity: Float = 1.0f
+            sensitivity: Float = 1.0f,
+            glovesMode: Boolean = false,
+            helmetMode: Boolean = false
         ): Boolean {
             if (landmarks.size < 21 || noseAnchor == null) return false
-            val mask = extractFingerPoseMask(landmarks, noseAnchor, sensitivity)
+            val mask = extractFingerPoseMask(landmarks, noseAnchor, sensitivity, glovesMode, helmetMode)
             return mask.index && !mask.middle && !mask.ring && !mask.pinky && mask.nearNose
         }
 
         fun classifySingleFrame(
             landmarks: List<NormalizedPoint>,
             noseAnchor: NoseFaceAnchor?,
-            sensitivity: Float = 1.0f
+            sensitivity: Float = 1.0f,
+            glovesMode: Boolean = false,
+            helmetMode: Boolean = false
         ): HandGestureType? {
-            if (isOneFingerTouchingNose(landmarks, noseAnchor, sensitivity)) {
+            if (isOneFingerTouchingNose(landmarks, noseAnchor, sensitivity, glovesMode, helmetMode)) {
                 return HandGestureType.NOSE_TOUCH_BOOP
             }
-            return when (countExtendedFingers(landmarks)) {
+            return when (countExtendedFingers(landmarks, glovesMode)) {
                 1 -> HandGestureType.FINGERS_1
                 2 -> HandGestureType.FINGERS_2
                 3 -> HandGestureType.FINGERS_3

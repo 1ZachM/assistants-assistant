@@ -506,6 +506,47 @@ class AppPreferences internal constructor(
         get() = prefs.getFloat(KEY_HAND_GESTURE_SENSITIVITY, DEFAULT_GESTURE_SENSITIVITY).coerceIn(0.25f, 2.0f)
         set(value) = prefs.edit().putFloat(KEY_HAND_GESTURE_SENSITIVITY, value.coerceIn(0.25f, 2.0f)).apply()
 
+    var gestureHelmetMode: Boolean
+        get() = prefs.getBoolean(KEY_GESTURE_HELMET_MODE, false)
+        set(value) = prefs.edit().putBoolean(KEY_GESTURE_HELMET_MODE, value).apply()
+
+    var gestureGlovesMode: Boolean
+        get() = prefs.getBoolean(KEY_GESTURE_GLOVES_MODE, false)
+        set(value) = prefs.edit().putBoolean(KEY_GESTURE_GLOVES_MODE, value).apply()
+
+    /** 0.0f = Off, 1.0f = Maximum motorcycle vibration damping. */
+    var gestureVibrationDamping: Float
+        get() = prefs.getFloat(KEY_GESTURE_VIBRATION_DAMPING, DEFAULT_VIBRATION_DAMPING).coerceIn(0.0f, 1.0f)
+        set(value) = prefs.edit().putFloat(KEY_GESTURE_VIBRATION_DAMPING, value.coerceIn(0.0f, 1.0f)).apply()
+
+    fun currentRidingGestureProfile(): com.assistant.gemini.gesture.RidingGestureProfile =
+        com.assistant.gemini.gesture.RidingGestureProfile(
+            helmetMode = gestureHelmetMode,
+            glovesMode = gestureGlovesMode,
+            vibrationDamping = gestureVibrationDamping
+        )
+
+    // --- Low-Battery Auto-Shutoff (Battery Guard) ---
+
+    var batteryGuardEnabled: Boolean
+        get() = prefs.getBoolean(KEY_BATTERY_GUARD_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_BATTERY_GUARD_ENABLED, value).apply()
+
+    var batteryGuardThresholdPercent: Int
+        get() = prefs.getInt(KEY_BATTERY_GUARD_THRESHOLD_PCT, DEFAULT_BATTERY_GUARD_THRESHOLD_PCT).coerceIn(5, 60)
+        set(value) = prefs.edit().putInt(KEY_BATTERY_GUARD_THRESHOLD_PCT, value.coerceIn(5, 60)).apply()
+
+    var batteryGuardResumeOnCharge: Boolean
+        get() = prefs.getBoolean(KEY_BATTERY_GUARD_RESUME_ON_CHARGE, true)
+        set(value) = prefs.edit().putBoolean(KEY_BATTERY_GUARD_RESUME_ON_CHARGE, value).apply()
+
+    var batteryGuardFeatures: Set<String>
+        get() = prefs.getStringSet(
+            KEY_BATTERY_GUARD_FEATURES,
+            com.assistant.gemini.power.BatteryDrainFeature.DEFAULT_SELECTED_IDS
+        )?.toSet() ?: com.assistant.gemini.power.BatteryDrainFeature.DEFAULT_SELECTED_IDS
+        set(value) = prefs.edit().putStringSet(KEY_BATTERY_GUARD_FEATURES, value.toSet()).apply()
+
     var customGesturesJson: String
         get() = prefs.getString(KEY_CUSTOM_GESTURES_JSON, "") ?: ""
         set(value) = prefs.edit().putString(KEY_CUSTOM_GESTURES_JSON, value).apply()
@@ -1070,6 +1111,16 @@ class AppPreferences internal constructor(
         private const val KEY_WEAR_SPEAK_ON_PHONE = "wear_speak_on_phone"
         private const val KEY_DEVICE_SYNC_NAME = "device_sync_name"
         private const val KEY_KEEP_DEVICE_LAYOUT_ON_RESTORE = "keep_device_layout_on_restore"
+        private const val KEY_GESTURE_HELMET_MODE = "gesture_helmet_mode"
+        private const val KEY_GESTURE_GLOVES_MODE = "gesture_gloves_mode"
+        private const val KEY_GESTURE_VIBRATION_DAMPING = "gesture_vibration_damping"
+        const val DEFAULT_VIBRATION_DAMPING = 0.0f
+        private const val KEY_BATTERY_GUARD_ENABLED = "battery_guard_enabled"
+        private const val KEY_BATTERY_GUARD_THRESHOLD_PCT = "battery_guard_threshold_pct"
+        private const val KEY_BATTERY_GUARD_RESUME_ON_CHARGE = "battery_guard_resume_on_charge"
+        private const val KEY_BATTERY_GUARD_FEATURES = "battery_guard_features"
+        const val DEFAULT_BATTERY_GUARD_THRESHOLD_PCT = 20
+        val BATTERY_GUARD_PRESETS = listOf(10, 15, 20, 25, 30, 40, 50)
 
         fun sanitizeDeviceName(raw: String): String =
             raw.trim()

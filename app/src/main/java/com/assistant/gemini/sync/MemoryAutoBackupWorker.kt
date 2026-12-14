@@ -24,6 +24,14 @@ class MemoryAutoBackupWorker(
     override suspend fun doWork(): Result {
         val prefs = AppPreferences(applicationContext)
         if (!prefs.driveAutoBackupMemory) return Result.success()
+        val app = applicationContext as? com.assistant.gemini.AssistantApp
+        if (app?.batteryGuardManager?.isFeaturePaused(
+                com.assistant.gemini.power.BatteryDrainFeature.AUTO_MEMORY_BACKUP
+            ) == true
+        ) {
+            AppLogger.info("BatteryGuard", "Deferred automatic memory backup due to low battery.")
+            return Result.success()
+        }
 
         val repo = com.assistant.gemini.memory.MemoryRepository(applicationContext, prefs)
         val folderSync = FolderMemorySyncManager(applicationContext, prefs, repo)

@@ -1340,6 +1340,11 @@ private fun SettingsTab(
             }
         }
 
+        // 2C. Low-Battery Auto-Shutoff (Battery Guard)
+        androidx.compose.runtime.key(settingsRevision) {
+            BatteryGuardCard(app = app)
+        }
+
         // 3. AI Provider Card (Gemini, ChatGPT, Grok, Claude, OpenRouter, DeepSeek, Perplexity, Mistral, Custom/Ollama, Gemini Nano, Offline)
         Card(
             modifier = Modifier.onGloballyPositioned {

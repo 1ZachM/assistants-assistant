@@ -112,7 +112,8 @@ class CustomGestureMatcher(
         noseAnchor: NoseFaceAnchor?,
         definitions: List<CustomGestureDefinition>,
         timestampMs: Long,
-        sensitivity: Float = 1.0f
+        sensitivity: Float = 1.0f,
+        ridingProfile: RidingGestureProfile = RidingGestureProfile()
     ): CustomGestureDefinition? {
         val enabledSymbols = definitions.filter { it.enabled && it.kind == CustomGestureKind.HAND_SYMBOL }
         if (enabledSymbols.isEmpty() || landmarks.size < 21) {
@@ -128,7 +129,13 @@ class CustomGestureMatcher(
             return null
         }
 
-        val pose = FingerCountAndNoseClassifier.extractFingerPoseMask(landmarks, noseAnchor, sensitivity)
+        val pose = FingerCountAndNoseClassifier.extractFingerPoseMask(
+            landmarks = landmarks,
+            noseAnchor = noseAnchor,
+            sensitivity = sensitivity,
+            glovesMode = ridingProfile.glovesMode,
+            helmetMode = ridingProfile.helmetMode
+        )
         // Prefer nearNose-specific definitions first if multiple share the same finger mask
         val matched = enabledSymbols
             .sortedByDescending { it.nearNose }
@@ -154,7 +161,11 @@ class CustomGestureMatcher(
             symbolHoldCount = 1
         }
 
-        val requiredFrames = FingerCountAndNoseClassifier.effectiveHoldFramesFor(baseHoldFrames, sensitivity)
+        val requiredFrames = FingerCountAndNoseClassifier.effectiveHoldFramesFor(
+            baseFrames = baseHoldFrames,
+            sensitivity = sensitivity,
+            vibrationDamping = ridingProfile.clampedDamping
+        )
         if (symbolHoldCount >= requiredFrames) {
             lastSymbolTriggerMs = timestampMs
             lastSymbolId = null

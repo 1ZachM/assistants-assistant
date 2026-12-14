@@ -86,9 +86,12 @@ class HandGestureCameraService : Service() {
 
     private var faceDetector: FaceDetector? = null
     private var handLandmarker: HandLandmarker? = null
+    private var activeHelmetDetectorMode: Boolean? = null
+    private var activeGlovesLandmarkerMode: Boolean? = null
     private var sensorOrientationDeg: Int = 270
     @Volatile private var latestNoseAnchor: NoseFaceAnchor? = null
     @Volatile private var latestNoseTimestampMs: Long = 0L
+    @Volatile private var lastFaceDetectedMs: Long = 0L
     private val faceInferenceBusy = AtomicBoolean(false)
 
     private var cameraThread: HandlerThread? = null
@@ -105,44 +108,62 @@ class HandGestureCameraService : Service() {
         super.onCreate()
         ensureNotificationChannel()
         chargerMonitor = FastChargerMonitor(applicationContext)
-        initFaceDetector()
-        initHandLandmarkerIfInstalled()
+        val initialProfile = (application as? AssistantApp)?.preferences?.currentRidingGestureProfile()
+            ?: RidingGestureProfile()
+        _ridingProfile.value = initialProfile
+        initFaceDetector(helmetMode = initialProfile.helmetMode)
+        initHandLandmarkerIfInstalled(glovesMode = initialProfile.glovesMode)
     }
 
-    private fun initFaceDetector() {
+    private fun initFaceDetector(helmetMode: Boolean = _ridingProfile.value.helmetMode) {
+        if (faceDetector != null && activeHelmetDetectorMode == helmetMode) return
+        runCatching { faceDetector?.close() }
+        faceDetector = null
         runCatching {
             val opts = FaceDetectorOptions.Builder()
-                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                .setPerformanceMode(
+                    if (helmetMode) FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE
+                    else FaceDetectorOptions.PERFORMANCE_MODE_FAST
+                )
                 .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
                 .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
-                .setMinFaceSize(0.18f)
+                .setMinFaceSize(if (helmetMode) 0.12f else 0.18f)
                 .build()
             faceDetector = FaceDetection.getClient(opts)
+            activeHelmetDetectorMode = helmetMode
         }.onFailure { err ->
             AppLogger.warn("HandGesture", "ML Kit FaceDetector init failed: ${err.message}")
         }
     }
 
-    private fun initHandLandmarkerIfInstalled() {
-        if (handLandmarker != null) return
+    private fun initHandLandmarkerIfInstalled(glovesMode: Boolean = _ridingProfile.value.glovesMode) {
+        if (handLandmarker != null && activeGlovesLandmarkerMode == glovesMode) return
         val app = application as? AssistantApp ?: return
         val modelFile: File = app.handLandmarkerModelManager.modelFile()
         if (!app.handLandmarkerModelManager.isInstalled()) return
+        runCatching { handLandmarker?.close() }
+        handLandmarker = null
         runCatching {
             val baseOptions = BaseOptions.builder()
                 .setModelAssetPath(modelFile.absolutePath)
                 .build()
+            val conf = if (glovesMode) 0.35f else 0.55f
+            val trackConf = if (glovesMode) 0.35f else 0.50f
             val options = HandLandmarker.HandLandmarkerOptions.builder()
                 .setBaseOptions(baseOptions)
                 .setRunningMode(RunningMode.IMAGE)
                 .setNumHands(1)
-                .setMinHandDetectionConfidence(0.55f)
-                .setMinHandPresenceConfidence(0.55f)
-                .setMinTrackingConfidence(0.5f)
+                .setMinHandDetectionConfidence(conf)
+                .setMinHandPresenceConfidence(conf)
+                .setMinTrackingConfidence(trackConf)
                 .build()
             handLandmarker = HandLandmarker.createFromOptions(applicationContext, options)
+            activeGlovesLandmarkerMode = glovesMode
             _state.value = _state.value.copy(handLandmarkerActive = true)
-            AppLogger.info("HandGesture", "MediaPipe HandLandmarker ready for 1–5 finger & nose-touch detection.")
+            AppLogger.info(
+                "HandGesture",
+                "MediaPipe HandLandmarker ready (glovesMode=$glovesMode, conf=$conf)."
+            )
         }.onFailure { err ->
             AppLogger.warn("HandGesture", "MediaPipe HandLandmarker init skipped: ${err.message}")
         }
@@ -161,7 +182,12 @@ class HandGestureCameraService : Service() {
         if (app != null) {
             _headSensitivity.value = app.preferences.headGestureSensitivity
             _handSensitivity.value = app.preferences.handGestureSensitivity
-            applySensitivityValues(app.preferences.headGestureSensitivity, app.preferences.handGestureSensitivity)
+            _ridingProfile.value = app.preferences.currentRidingGestureProfile()
+            applySensitivityAndRidingValues(
+                headSens = app.preferences.headGestureSensitivity,
+                handSens = app.preferences.handGestureSensitivity,
+                profile = _ridingProfile.value
+            )
         }
 
         val hasCamera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
@@ -217,9 +243,11 @@ class HandGestureCameraService : Service() {
         }
 
         serviceScope.launch {
-            combine(chargerMonitor.status, _powerMode) { chg, mode -> chg to mode }
-                .collect { (chg, mode) ->
-                    val allowed = FastChargerMonitor.shouldAllowCamera(chg, mode)
+            combine(chargerMonitor.status, _powerMode, _pausedForRecorder) { chg, mode, paused ->
+                Triple(chg, mode, paused)
+            }
+                .collect { (chg, mode, paused) ->
+                    val allowed = !paused && FastChargerMonitor.shouldAllowCamera(chg, mode)
                     if (allowed) {
                         if (cameraDevice == null) {
                             openFrontCamera()
@@ -238,10 +266,11 @@ class HandGestureCameraService : Service() {
                         if (cameraDevice != null) {
                             closeFrontCamera()
                         }
-                        val waitText = when (mode) {
-                            GesturePowerMode.FAST_CHARGING_ONLY -> "Waiting for fast charger"
-                            GesturePowerMode.SLOW_OR_FAST_CHARGING -> "Waiting for charger"
-                            GesturePowerMode.NO_CHARGING_REQUIRED -> "Starting"
+                        val waitText = when {
+                            paused -> "Paused for gesture recorder"
+                            mode == GesturePowerMode.FAST_CHARGING_ONLY -> "Waiting for fast charger"
+                            mode == GesturePowerMode.SLOW_OR_FAST_CHARGING -> "Waiting for charger"
+                            else -> "Starting"
                         }
                         updateNotification("Paused — $waitText")
                         _state.value = _state.value.copy(
@@ -402,18 +431,32 @@ class HandGestureCameraService : Service() {
         fingerClassifier.reset()
     }
 
-    private fun applySensitivityValues(headSens: Float, handSens: Float) {
+    private fun applySensitivityAndRidingValues(
+        headSens: Float,
+        handSens: Float,
+        profile: RidingGestureProfile
+    ) {
         headClassifier.sensitivity = headSens
+        headClassifier.ridingProfile = profile
         motionClassifier.sensitivity = handSens
+        motionClassifier.ridingProfile = profile
         fingerClassifier.sensitivity = handSens
+        fingerClassifier.ridingProfile = profile
+        if (activeHelmetDetectorMode != profile.helmetMode) {
+            initFaceDetector(helmetMode = profile.helmetMode)
+        }
+        if (activeGlovesLandmarkerMode != profile.glovesMode && handLandmarker != null) {
+            initHandLandmarkerIfInstalled(glovesMode = profile.glovesMode)
+        }
     }
 
     private fun analyzeImage(image: Image, timestampMs: Long) {
         val app = application as? AssistantApp
-        applySensitivityValues(_headSensitivity.value, _handSensitivity.value)
+        val profile = _ridingProfile.value
+        applySensitivityAndRidingValues(_headSensitivity.value, _handSensitivity.value, profile)
         val customDefs = app?.preferences?.getCustomGestures().orEmpty()
 
-        // 1. Lightweight optical-flow downsampled grid for Wave, Swipes & Custom Motion Sequences
+        // 1. Lightweight optical-flow downsampled grid for Wave, Swipes, Custom Motion & Helmet Fallback
         val gridW = 40
         val gridH = 30
         val grid = downsampleLuma(image, gridW, gridH)
@@ -439,6 +482,14 @@ class HandGestureCameraService : Service() {
                     onGestureDetected(motionGesture)
                 }
             }
+
+            // Full-Face Helmet Mode optical-flow fallback when tinted visor / chin bar hides ML Kit face
+            if (profile.helmetMode && timestampMs - lastFaceDetectedMs > 900L) {
+                val helmetGesture = headClassifier.processHelmetRegionMotion(grid, gridW, gridH, timestampMs)
+                if (helmetGesture != null) {
+                    onGestureDetected(helmetGesture)
+                }
+            }
         }
 
         // 2. Build upright RGB Bitmap for ML Kit Face Detection & MediaPipe Hand Landmarker
@@ -455,6 +506,7 @@ class HandGestureCameraService : Service() {
                     .addOnSuccessListener { faces ->
                         val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
                         if (face != null) {
+                            lastFaceDetectedMs = timestampMs
                             val nosePt = face.getLandmark(FaceLandmark.NOSE_BASE)?.position
                             if (nosePt != null) {
                                 latestNoseAnchor = NoseFaceAnchor(
@@ -498,7 +550,8 @@ class HandGestureCameraService : Service() {
                             noseAnchor = freshNose,
                             definitions = customDefs,
                             timestampMs = timestampMs,
-                            sensitivity = _handSensitivity.value
+                            sensitivity = _handSensitivity.value,
+                            ridingProfile = profile
                         )
                         if (customSymbol != null) {
                             fingerClassifier.reset()
@@ -855,6 +908,8 @@ class HandGestureCameraService : Service() {
         private val _powerMode = MutableStateFlow(GesturePowerMode.FAST_CHARGING_ONLY)
         private val _headSensitivity = MutableStateFlow(1.0f)
         private val _handSensitivity = MutableStateFlow(1.0f)
+        private val _ridingProfile = MutableStateFlow(RidingGestureProfile())
+        private val _pausedForRecorder = MutableStateFlow(false)
 
         private val _state = MutableStateFlow(HandGestureUiState())
         val state: StateFlow<HandGestureUiState> = _state.asStateFlow()
@@ -867,6 +922,14 @@ class HandGestureCameraService : Service() {
         fun updateSensitivity(headSensitivity: Float, handSensitivity: Float) {
             _headSensitivity.value = headSensitivity.coerceIn(0.25f, 2.0f)
             _handSensitivity.value = handSensitivity.coerceIn(0.25f, 2.0f)
+        }
+
+        fun updateRidingProfile(profile: RidingGestureProfile) {
+            _ridingProfile.value = profile
+        }
+
+        fun setPausedForRecorder(paused: Boolean) {
+            _pausedForRecorder.value = paused
         }
 
         fun start(context: Context) {

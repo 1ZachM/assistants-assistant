@@ -6,10 +6,11 @@ import kotlin.math.abs
  * Pure, dependency-free optical-difference + motion-centroid hand gesture classifier operating on
  * downsampled front-camera grayscale (luma Y-plane) grids (e.g., 40x30 at ~8-10 fps).
  *
- * Designed for low CPU overhead and zero false triggers:
+ * Designed for low CPU overhead and zero false triggers — including motorcycle handlebar mounts:
  * - Tracks motion energy and moving-pixel centroid across short sliding windows.
- * - Distinguishes directional swipes (Up / Down / Left / Right) from a centered hand wave.
- * - Enforces a cooldown window after each detected gesture.
+ * - Rejects whole-frame camera shake / road vibration when `ridingProfile.vibrationDamping > 0`.
+ * - Smooths centroids with EMA and checks monotonic progress to prevent vibration jitter swipes.
+ * - Adapts contrast & wave acceptance for dark/armored gloves when `ridingProfile.glovesMode` is on.
  */
 class HandMotionClassifier(
     private val cooldownMs: Long = 1800L,
@@ -23,8 +24,13 @@ class HandMotionClassifier(
             field = value.coerceIn(0.25f, 2.0f)
         }
 
+    @Volatile
+    var ridingProfile: RidingGestureProfile = RidingGestureProfile()
+
     private var prevFrame: ByteArray? = null
     private var lastTriggerMs: Long? = null
+    private var emaCx: Float? = null
+    private var emaCy: Float? = null
 
     private data class MotionSample(
         val timestampMs: Long,
@@ -38,6 +44,8 @@ class HandMotionClassifier(
     fun reset() {
         prevFrame = null
         recentSamples.clear()
+        emaCx = null
+        emaCy = null
     }
 
     /**
@@ -59,14 +67,25 @@ class HandMotionClassifier(
         val lastTrig = lastTriggerMs
         if (lastTrig != null && timestampMs - lastTrig < cooldownMs) {
             recentSamples.clear()
+            emaCx = null
+            emaCy = null
             return null
         }
 
         val sens = sensitivity
-        val effectivePixelDiff = (pixelDiffThreshold / sens).toInt().coerceIn(12, 65)
-        val effectiveMinActive = (minActiveRatio / sens).coerceIn(0.03f, 0.22f)
-        val effectiveSwipeTravel = (0.24f / kotlin.math.sqrt(sens.toDouble()).toFloat()).coerceIn(0.14f, 0.42f)
-        val effectiveWaveRatio = (0.14f / sens).coerceIn(0.07f, 0.30f)
+        val profile = ridingProfile
+        val damping = profile.clampedDamping
+        val glovesFactor = if (profile.glovesMode) 0.86f else 1.0f
+
+        val effectivePixelDiff = (((pixelDiffThreshold + damping * 26f) * glovesFactor) / sens)
+            .toInt()
+            .coerceIn(12, 82)
+        val effectiveMinActive = ((minActiveRatio * (1f + 0.45f * damping)) / sens)
+            .coerceIn(0.03f, 0.28f)
+        val effectiveSwipeTravel = ((0.24f * (1f + 0.35f * damping)) / kotlin.math.sqrt(sens.toDouble()).toFloat())
+            .coerceIn(0.14f, 0.48f)
+        val effectiveWaveRatio = ((0.14f * (1f + 0.40f * damping) * glovesFactor) / sens)
+            .coerceIn(0.06f, 0.34f)
 
         var changedCount = 0
         var sumX = 0L
@@ -89,20 +108,36 @@ class HandMotionClassifier(
 
         val activeRatio = changedCount.toFloat() / total.toFloat()
 
-        // Drop stale samples older than 650ms
-        while (recentSamples.isNotEmpty() && timestampMs - recentSamples.first().timestampMs > 650L) {
-            recentSamples.removeFirst()
-        }
-
-        if (activeRatio < effectiveMinActive) {
+        // Whole-frame motorcycle handlebar shake / pothole rejection:
+        // If nearly the entire camera frame moved at once under vibration damping, discard frame.
+        val maxGlobalShakeRatio = (0.86f - 0.22f * damping).coerceIn(0.62f, 0.92f)
+        if (damping > 0.15f && activeRatio >= maxGlobalShakeRatio) {
             return null
         }
 
-        val cx = (sumX.toFloat() / changedCount.toFloat()) / width.toFloat()
-        val cy = (sumY.toFloat() / changedCount.toFloat()) / height.toFloat()
+        // Drop stale samples older than window (slightly extended under damping for deliberate motion)
+        val windowMs = 650L + (damping * 250f).toLong()
+        while (recentSamples.isNotEmpty() && timestampMs - recentSamples.first().timestampMs > windowMs) {
+            recentSamples.removeFirst()
+        }
+
+        if (activeRatio < effectiveMinActive || changedCount == 0) {
+            return null
+        }
+
+        val rawCx = (sumX.toFloat() / changedCount.toFloat()) / width.toFloat()
+        val rawCy = (sumY.toFloat() / changedCount.toFloat()) / height.toFloat()
+
+        val alpha = (1.0f - 0.55f * damping).coerceIn(0.35f, 1.0f)
+        val cx = emaCx?.let { it + alpha * (rawCx - it) } ?: rawCx
+        val cy = emaCy?.let { it + alpha * (rawCy - it) } ?: rawCy
+        emaCx = cx
+        emaCy = cy
+
         recentSamples.addLast(MotionSample(timestampMs, cx, cy, activeRatio))
 
-        if (recentSamples.size < 3) return null
+        val minSwipeSamples = 3 + (damping * 2f).toInt()
+        if (recentSamples.size < minSwipeSamples) return null
 
         val first = recentSamples.first()
         val last = recentSamples.last()
@@ -110,27 +145,49 @@ class HandMotionClassifier(
         val dy = last.cy - first.cy
         val spanMs = last.timestampMs - first.timestampMs
 
-        // 1. Directional Swipe detection
-        if (spanMs in 100L..650L) {
-            if (abs(dy) >= effectiveSwipeTravel && abs(dy) > abs(dx) * 1.35f) {
+        // 1. Directional Swipe detection (with monotonic efficiency check under vibration damping)
+        if (spanMs in 100L..windowMs) {
+            val pathX = totalPathLength(recentSamples.map { it.cx })
+            val pathY = totalPathLength(recentSamples.map { it.cy })
+            val minEfficiency = if (damping > 0.25f) 0.58f else 0.0f
+
+            if (abs(dy) >= effectiveSwipeTravel &&
+                abs(dy) > abs(dx) * 1.35f &&
+                (pathY <= 0.001f || abs(dy) / pathY >= minEfficiency)
+            ) {
                 lastTriggerMs = timestampMs
-                recentSamples.clear()
+                reset()
                 return if (dy < 0f) HandGestureType.SWIPE_UP else HandGestureType.SWIPE_DOWN
             }
-            if (abs(dx) >= effectiveSwipeTravel && abs(dx) > abs(dy) * 1.35f) {
+            if (abs(dx) >= effectiveSwipeTravel &&
+                abs(dx) > abs(dy) * 1.35f &&
+                (pathX <= 0.001f || abs(dx) / pathX >= minEfficiency)
+            ) {
                 lastTriggerMs = timestampMs
-                recentSamples.clear()
+                reset()
                 return if (dx < 0f) HandGestureType.SWIPE_LEFT else HandGestureType.SWIPE_RIGHT
             }
         }
 
         // 2. Centered Wave / Palm Motion
-        if (recentSamples.size >= 4 && recentSamples.count { it.activeRatio >= effectiveWaveRatio } >= 4) {
+        val minWaveSamples = 4 + (damping * 2f).toInt()
+        if (recentSamples.size >= minWaveSamples &&
+            recentSamples.count { it.activeRatio >= effectiveWaveRatio } >= minWaveSamples
+        ) {
             lastTriggerMs = timestampMs
-            recentSamples.clear()
+            reset()
             return HandGestureType.WAVE_TRIGGER
         }
 
         return null
+    }
+
+    private fun totalPathLength(values: List<Float>): Float {
+        if (values.size < 2) return 0f
+        var sum = 0f
+        for (i in 1 until values.size) {
+            sum += abs(values[i] - values[i - 1])
+        }
+        return sum
     }
 }

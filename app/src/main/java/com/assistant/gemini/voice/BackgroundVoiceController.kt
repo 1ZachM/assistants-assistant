@@ -234,7 +234,11 @@ class BackgroundVoiceController(
             }
 
             TurnFollowUpMode.CONVERSATION_FOLLOW_UP -> {
-                if (hasMicPermission()) {
+                val app = context.applicationContext as? com.assistant.gemini.AssistantApp
+                val pausedByBattery = app?.batteryGuardManager?.isFeaturePaused(
+                    com.assistant.gemini.power.BatteryDrainFeature.CONTINUOUS_CONVERSATION
+                ) == true
+                if (hasMicPermission() && !pausedByBattery) {
                     startVoiceCapture(
                         isFollowUp = true,
                         followUpTimeoutSec = outcome.timeoutSec,

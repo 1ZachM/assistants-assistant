@@ -1,14 +1,17 @@
 package com.assistant.gemini.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
@@ -30,6 +33,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -40,11 +45,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.assistant.gemini.AssistantApp
 import com.assistant.gemini.gesture.CameraGestureAction
+import com.assistant.gemini.gesture.CameraGestureRecorder
 import com.assistant.gemini.gesture.CustomGestureDefinition
 import com.assistant.gemini.gesture.CustomGestureKind
 import com.assistant.gemini.gesture.CustomGesturePresets
@@ -52,11 +60,13 @@ import com.assistant.gemini.gesture.CustomGestureTriggerType
 import com.assistant.gemini.gesture.GesturePowerMode
 import com.assistant.gemini.gesture.HandGestureCameraService
 import com.assistant.gemini.gesture.MotionDirection
+import com.assistant.gemini.gesture.RidingGestureProfile
 import com.assistant.gemini.overlay.FloatingBubbleFeature
 import com.assistant.gemini.overlay.FloatingBubbleOverlayService
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.roundToInt
 
 /**
  * Settings card for:
@@ -245,6 +255,130 @@ fun HandGesturesAndFloatingBubblesCard(
                         valueRange = 0.25f..2.0f,
                         steps = 6
                     )
+                }
+
+                // Motorcycle Riding Mode: Full-Face Helmet, Riding Gloves & Vibration Damping
+                var helmetMode by remember { mutableStateOf(app.preferences.gestureHelmetMode) }
+                var glovesMode by remember { mutableStateOf(app.preferences.gestureGlovesMode) }
+                var vibrationDamping by remember { mutableFloatStateOf(app.preferences.gestureVibrationDamping) }
+
+                fun pushRidingProfile() {
+                    app.preferences.gestureHelmetMode = helmetMode
+                    app.preferences.gestureGlovesMode = glovesMode
+                    app.preferences.gestureVibrationDamping = vibrationDamping
+                    HandGestureCameraService.updateRidingProfile(
+                        RidingGestureProfile(
+                            helmetMode = helmetMode,
+                            glovesMode = glovesMode,
+                            vibrationDamping = vibrationDamping
+                        )
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.surface)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Motorcycle Riding Mode (Helmet, Gloves & Vibration)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = helmetMode && glovesMode && vibrationDamping >= 0.55f,
+                            onClick = {
+                                helmetMode = true
+                                glovesMode = true
+                                vibrationDamping = 0.65f
+                                pushRidingProfile()
+                            },
+                            label = { Text("Motorcycle Preset") }
+                        )
+                        FilterChip(
+                            selected = !helmetMode && !glovesMode && vibrationDamping <= 0.05f,
+                            onClick = {
+                                helmetMode = false
+                                glovesMode = false
+                                vibrationDamping = 0.0f
+                                pushRidingProfile()
+                            },
+                            label = { Text("Normal Mode") }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Full-Face Motorcycle Helmet Mode", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Uses accurate visor-tolerant face tracking plus a helmet-shell optical-flow fallback so head nods (Yes) and shakes (No) still work behind a chin bar or dark tinted visor.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = helmetMode,
+                            onCheckedChange = {
+                                helmetMode = it
+                                pushRidingProfile()
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Riding Gloves Mode", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Lowers hand detection confidence threshold (0.35) and relaxes finger-extension geometry for thick leather, textile, or armored motorcycle gloves.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = glovesMode,
+                            onCheckedChange = {
+                                glovesMode = it
+                                pushRidingProfile()
+                            }
+                        )
+                    }
+
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Motorcycle Vibration Damping", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                text = formatVibrationDampingLabel(vibrationDamping),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Slider(
+                            value = vibrationDamping,
+                            onValueChange = { value ->
+                                vibrationDamping = value
+                                pushRidingProfile()
+                            },
+                            valueRange = 0.0f..1.0f,
+                            steps = 9
+                        )
+                        Text(
+                            text = "Applies 3-frame spike rejection, EMA smoothing, whole-frame handlebar buzz rejection, and stricter sustained-motion checks to eliminate false gestures on bumpy roads.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
 
                 // Built-in Head & Motion Gestures Summary
@@ -839,6 +973,16 @@ private fun BuildCustomGestureDialog(
     onDismiss: () -> Unit,
     onSave: (CustomGestureDefinition) -> Unit
 ) {
+    val context = LocalContext.current
+    val recorder = remember { CameraGestureRecorder(context) }
+    val recState by recorder.state.collectAsState()
+
+    DisposableEffect(Unit) {
+        onDispose {
+            recorder.cancelRecording()
+        }
+    }
+
     var name by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf(CustomGestureKind.HAND_SYMBOL) }
 
@@ -859,16 +1003,116 @@ private fun BuildCustomGestureDialog(
     var builtinAction by remember { mutableStateOf(CameraGestureAction.TOGGLE_FLASHLIGHT) }
     var commandText by remember { mutableStateOf("") }
 
+    // Automatically populate Name, Type, Fingers & Motion steps when Camera Recording finishes!
+    LaunchedEffect(recState.result) {
+        val observed = recState.result ?: return@LaunchedEffect
+        name = observed.suggestedName
+        kind = observed.recommendedKind
+        if (observed.handFramesDetected > 0) {
+            thumb = observed.thumb
+            index = observed.index
+            middle = observed.middle
+            ring = observed.ring
+            pinky = observed.pinky
+            nearNose = observed.nearNose
+        }
+        if (observed.motionSequence.isNotEmpty()) {
+            step1 = observed.motionSequence[0]
+            step2 = observed.motionSequence.getOrNull(1)
+        }
+    }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            recorder.cancelRecording()
+            onDismiss()
+        },
         title = { Text("Build New Custom Gesture") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Camera-Guided Gesture Recorder & Auto-Namer
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Record with Camera (Auto-Name by Observed Motion)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Perform your hand sign or hand movement in front of the camera (~3s). The app identifies the observed fingers and motion trajectory and names the gesture automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = !recState.isRecording,
+                            onClick = { recorder.startRecording(durationMs = 2800L) }
+                        ) {
+                            Text(
+                                when {
+                                    recState.isRecording -> "Recording..."
+                                    recState.result != null -> "Re-Record with Camera"
+                                    else -> "Record with Camera"
+                                }
+                            )
+                        }
+                        if (recState.isRecording) {
+                            OutlinedButton(onClick = { recorder.cancelRecording() }) {
+                                Text("Stop")
+                            }
+                        }
+                    }
+
+                    val previewBmp = recState.previewBitmap
+                    if (previewBmp != null && !previewBmp.isRecycled) {
+                        Image(
+                            bitmap = previewBmp.asImageBitmap(),
+                            contentDescription = "Front camera gesture preview",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(130.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                    }
+
+                    if (recState.isRecording) {
+                        LinearProgressIndicator(
+                            progress = { recState.progress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (recState.liveHint.isNotBlank()) {
+                        Text(
+                            text = recState.liveHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (!recState.error.isNullOrBlank()) {
+                        Text(
+                            text = recState.error!!,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Gesture Name") },
-                    placeholder = { Text("e.g. Shaka Mic or Left-Right Home") },
+                    label = { Text("Gesture Name (Auto-Filled or Edit)") },
+                    placeholder = { Text("e.g. 2-Finger Peace Swipe Right or Thumbs Up Hold") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -901,7 +1145,7 @@ private fun BuildCustomGestureDialog(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = nearNose, onCheckedChange = { nearNose = it })
-                        Text("Require hand near nose / face", style = MaterialTheme.typography.bodySmall)
+                        Text("Require hand near nose / visor", style = MaterialTheme.typography.bodySmall)
                     }
                 } else {
                     Text("Motion Step 1:", style = MaterialTheme.typography.labelLarge)
@@ -995,7 +1239,9 @@ private fun BuildCustomGestureDialog(
         },
         confirmButton = {
             Button(
+                enabled = !recState.isRecording,
                 onClick = {
+                    recorder.cancelRecording()
                     val seq = if (kind == CustomGestureKind.HAND_MOTION) {
                         listOfNotNull(step1, step2)
                     } else {
@@ -1028,11 +1274,27 @@ private fun BuildCustomGestureDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = {
+                    recorder.cancelRecording()
+                    onDismiss()
+                }
+            ) {
                 Text("Cancel")
             }
         }
     )
+}
+
+private fun formatVibrationDampingLabel(damping: Float): String {
+    val pct = (damping.coerceIn(0f, 1f) * 100f).roundToInt()
+    val tier = when {
+        pct <= 5 -> "Off"
+        pct <= 35 -> "Light"
+        pct <= 70 -> "Motorcycle Street"
+        else -> "Heavy V-Twin / Off-Road"
+    }
+    return "$tier ($pct%)"
 }
 
 private fun formatSensitivityLabel(sens: Float): String {

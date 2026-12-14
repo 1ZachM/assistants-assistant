@@ -65,3 +65,17 @@ enum class HandGestureType(val label: String) {
     FINGERS_4("4 Fingers Held Up"),
     FINGERS_5("5 Fingers (Open Palm)")
 }
+
+/**
+ * Motorcycle & rough-mount adaptation profile applied across head, hand-landmark,
+ * and optical-flow gesture classifiers.
+ */
+data class RidingGestureProfile(
+    val helmetMode: Boolean = false,
+    val glovesMode: Boolean = false,
+    /** 0.0f = Off, 1.0f = Maximum motorcycle handlebar vibration damping. */
+    val vibrationDamping: Float = 0.0f
+) {
+    val clampedDamping: Float
+        get() = vibrationDamping.coerceIn(0f, 1f)
+}

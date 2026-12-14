@@ -14,12 +14,13 @@ data class FastChargerStatus(
     val isPluggedIn: Boolean = false,
     val isFastCharging: Boolean = false,
     val estimatedWatts: Float = 0f,
+    val batteryPercent: Int = 100,
     val statusLabel: String = "Unplugged"
 )
 
 /**
- * Monitors Android battery & charger telemetry to enforce that front-facing camera hand-motion
- * sensing ONLY activates while the phone is connected to a fast charger.
+ * Monitors Android battery & charger telemetry to enforce front-camera gesture power modes
+ * and Low-Battery Auto-Shutoff (Battery Guard).
  */
 class FastChargerMonitor(private val context: Context) {
 
@@ -63,6 +64,13 @@ class FastChargerMonitor(private val context: Context) {
         val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
         val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         val voltageMv = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val batteryPercent = if (level >= 0 && scale > 0) {
+            ((level * 100f) / scale.toFloat()).toInt().coerceIn(0, 100)
+        } else {
+            100
+        }
         // Hidden/standard Android BatteryManager extras populated by Pixel & modern OEMs:
         val maxChargingCurrentUa = intent?.getIntExtra("max_charging_current", -1) ?: -1
         val maxChargingVoltageUv = intent?.getIntExtra("max_charging_voltage", -1) ?: -1
@@ -78,7 +86,8 @@ class FastChargerMonitor(private val context: Context) {
             voltageMv = voltageMv,
             maxChargingCurrentUa = maxChargingCurrentUa,
             maxChargingVoltageUv = maxChargingVoltageUv,
-            liveCurrentUa = liveCurrentUa
+            liveCurrentUa = liveCurrentUa,
+            batteryPercent = batteryPercent
         )
         _status.value = evaluated
         return evaluated
@@ -112,15 +121,18 @@ class FastChargerMonitor(private val context: Context) {
             voltageMv: Int,
             maxChargingCurrentUa: Int,
             maxChargingVoltageUv: Int,
-            liveCurrentUa: Int
+            liveCurrentUa: Int,
+            batteryPercent: Int = 100
         ): FastChargerStatus {
+            val clampedPct = batteryPercent.coerceIn(0, 100)
             val isPlugged = plugged != 0
             if (!isPlugged) {
                 return FastChargerStatus(
                     isPluggedIn = false,
                     isFastCharging = false,
                     estimatedWatts = 0f,
-                    statusLabel = "Unplugged (camera paused)"
+                    batteryPercent = clampedPct,
+                    statusLabel = "Unplugged · $clampedPct%"
                 )
             }
 
@@ -156,19 +168,20 @@ class FastChargerMonitor(private val context: Context) {
 
             val label = when {
                 fastDetected && bestWatts >= 1f ->
-                    String.format(java.util.Locale.US, "Fast Charging (%.0fW) ✓", bestWatts)
+                    String.format(java.util.Locale.US, "Fast Charging (%.0fW · %d%%) ✓", bestWatts, clampedPct)
                 fastDetected ->
-                    "Fast Charging ✓"
+                    "Fast Charging ($clampedPct%) ✓"
                 bestWatts >= 1f ->
-                    String.format(java.util.Locale.US, "Slow Charger (%.1fW — needs fast charger)", bestWatts)
+                    String.format(java.util.Locale.US, "Slow Charger (%.1fW · %d%%)", bestWatts, clampedPct)
                 else ->
-                    "Slow USB / Standard Charger (needs fast charger)"
+                    "Slow USB / Standard Charger ($clampedPct%)"
             }
 
             return FastChargerStatus(
                 isPluggedIn = true,
                 isFastCharging = fastDetected,
                 estimatedWatts = bestWatts,
+                batteryPercent = clampedPct,
                 statusLabel = label
             )
         }

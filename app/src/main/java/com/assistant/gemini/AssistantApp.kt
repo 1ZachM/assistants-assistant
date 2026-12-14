@@ -67,6 +67,8 @@ class AssistantApp : Application() {
         private set
     lateinit var fastChargerMonitor: com.assistant.gemini.gesture.FastChargerMonitor
         private set
+    lateinit var batteryGuardManager: com.assistant.gemini.power.BatteryGuardManager
+        private set
     lateinit var handLandmarkerModelManager: com.assistant.gemini.gesture.HandLandmarkerModelManager
         private set
     lateinit var geminiClient: GeminiClient
@@ -194,6 +196,7 @@ class AssistantApp : Application() {
             orchestrator = orchestrator
         )
         wearCompanionManager = com.assistant.gemini.wear.WearCompanionManager(this, preferences)
+        batteryGuardManager = com.assistant.gemini.power.BatteryGuardManager(this).also { it.start() }
         updateChecker = UpdateChecker()
         apkUpdateInstaller = com.assistant.gemini.update.ApkUpdateInstaller(this)
 
@@ -204,7 +207,9 @@ class AssistantApp : Application() {
         }
 
         // Sync Pixel Watch / Wear OS companion notification if enabled
-        if (preferences.wearCompanionEnabled) {
+        if (preferences.wearCompanionEnabled &&
+            !batteryGuardManager.isFeaturePaused(com.assistant.gemini.power.BatteryDrainFeature.WEAR_COMPANION)
+        ) {
             wearCompanionManager.syncCompanionNotification()
         }
 
@@ -228,7 +233,9 @@ class AssistantApp : Application() {
             this,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
-        if (preferences.wakeWordEnabled && hasMic) {
+        val pausedByBattery = ::batteryGuardManager.isInitialized &&
+            batteryGuardManager.isFeaturePaused(com.assistant.gemini.power.BatteryDrainFeature.WAKE_WORD)
+        if (preferences.wakeWordEnabled && hasMic && !pausedByBattery) {
             runCatching { WakeWordForegroundService.start(this) }
         } else {
             runCatching { WakeWordForegroundService.stop(this) }
@@ -241,11 +248,16 @@ class AssistantApp : Application() {
             headSensitivity = preferences.headGestureSensitivity,
             handSensitivity = preferences.handGestureSensitivity
         )
+        com.assistant.gemini.gesture.HandGestureCameraService.updateRidingProfile(
+            preferences.currentRidingGestureProfile()
+        )
         val hasCamera = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
-        if (preferences.handGestureEnabled && hasCamera) {
+        val pausedByBattery = ::batteryGuardManager.isInitialized &&
+            batteryGuardManager.isFeaturePaused(com.assistant.gemini.power.BatteryDrainFeature.CAMERA_GESTURES)
+        if (preferences.handGestureEnabled && hasCamera && !pausedByBattery) {
             runCatching { com.assistant.gemini.gesture.HandGestureCameraService.start(this) }
         } else {
             runCatching { com.assistant.gemini.gesture.HandGestureCameraService.stop(this) }
@@ -253,9 +265,11 @@ class AssistantApp : Application() {
     }
 
     fun syncFloatingBubbles() {
+        val pausedByBattery = ::batteryGuardManager.isInitialized &&
+            batteryGuardManager.isFeaturePaused(com.assistant.gemini.power.BatteryDrainFeature.FLOATING_BUBBLES)
         com.assistant.gemini.overlay.FloatingBubbleOverlayService.sync(
             context = this,
-            enabled = preferences.floatingBubblesEnabled,
+            enabled = preferences.floatingBubblesEnabled && !pausedByBattery,
             selectedBubbles = preferences.enabledFloatingBubbles
         )
     }
@@ -280,6 +294,7 @@ class AssistantApp : Application() {
             runCatching { syncWakeWordService() }
             runCatching { syncHandGestureService() }
             runCatching { syncFloatingBubbles() }
+            runCatching { batteryGuardManager.evaluateNow() }
             runCatching {
                 com.assistant.gemini.overlay.CutoutVoiceOverlayService.refreshLiveLayout(this)
             }
