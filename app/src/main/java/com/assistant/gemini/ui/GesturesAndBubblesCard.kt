@@ -61,8 +61,15 @@ import com.assistant.gemini.gesture.CustomGestureTriggerType
 import com.assistant.gemini.gesture.GesturePowerMode
 import com.assistant.gemini.gesture.HandGestureCameraService
 import com.assistant.gemini.gesture.MotionDirection
+import com.assistant.gemini.gesture.MotionTelemetrySource
 import com.assistant.gemini.gesture.OffRoadCalibrationRecorder
+import com.assistant.gemini.gesture.PhoneMountLocation
 import com.assistant.gemini.gesture.RidingGestureProfile
+import com.assistant.gemini.gesture.VehicleRidingProfile
+import com.assistant.gemini.gesture.VehicleTelemetryBridge
+import com.assistant.gemini.gesture.VehicleTelemetryPacket
+import com.assistant.gemini.gesture.VibrationDampingConfig
+import com.assistant.gemini.gesture.ViolentMotionProtectionConfig
 import com.assistant.gemini.overlay.FloatingBubbleFeature
 import com.assistant.gemini.overlay.FloatingBubbleOverlayService
 import kotlinx.coroutines.launch
@@ -259,17 +266,33 @@ fun HandGesturesAndFloatingBubblesCard(
                     )
                 }
 
-                // Motorcycle Riding Mode: Full-Face Helmet, Riding Gloves, 0-200% Off-Road Damping,
-                // Violent Gyro/Shock Auto-Cancel & Auto-Resume, and Off-Road Learning Mode
+                // Motorcycle & Off-Road Riding Architecture:
+                // 1. Vehicle Profiles (per bike / mount / riding setup)
+                // 2. Vibration Damping (filters ordinary movement while recognition stays active + Terrain-Aware Adaptive Damping)
+                // 3. Violent-Motion Protection (temporarily stops gesture recognition altogether during violent jolts)
+                // 4. Vehicle Computer Telemetry & Context-Sensitive Assistant (Stationary / Cruising / Rough Terrain)
+                // 5. Streaming O(1) Off-Road Learning & Calibration Mode
                 var helmetMode by remember { mutableStateOf(app.preferences.gestureHelmetMode) }
                 var glovesMode by remember { mutableStateOf(app.preferences.gestureGlovesMode) }
                 var vibrationDamping by remember { mutableFloatStateOf(app.preferences.gestureVibrationDamping) }
+                var adaptiveTerrainEnabled by remember { mutableStateOf(app.preferences.gestureAdaptiveTerrainEnabled) }
                 var violentAutoPause by remember { mutableStateOf(app.preferences.gestureViolentAutoPauseEnabled) }
                 var violentGyroCutoff by remember { mutableFloatStateOf(app.preferences.gestureViolentGyroThresholdDegS) }
                 var violentShockCutoff by remember { mutableFloatStateOf(app.preferences.gestureViolentShockThresholdG) }
                 var violentResumeSec by remember { mutableFloatStateOf(app.preferences.gestureViolentResumeDelaySec) }
+                var telemetrySource by remember { mutableStateOf(app.preferences.motionTelemetrySource) }
+                var contextSensitiveAssistant by remember { mutableStateOf(app.preferences.contextSensitiveAssistantEnabled) }
                 var lastCalibSummary by remember { mutableStateOf(app.preferences.gestureLastOffRoadCalibrationSummary) }
                 var calibDurationSec by remember { mutableStateOf(30) }
+
+                var vehicleProfiles by remember { mutableStateOf(app.preferences.getVehicleProfiles()) }
+                var activeVehicleProfileId by remember { mutableStateOf(app.preferences.activeVehicleProfileId) }
+                var showSaveProfileDialog by remember { mutableStateOf(false) }
+                var newProfileName by remember { mutableStateOf("") }
+                var newProfileMount by remember { mutableStateOf(PhoneMountLocation.HANDLEBAR) }
+
+                val latestBikePacket by VehicleTelemetryBridge.latestPacket.collectAsState()
+                val liveRideContext by VehicleTelemetryBridge.rideContext.collectAsState()
 
                 val offRoadRecorder = remember { OffRoadCalibrationRecorder(context) }
                 val calibState by offRoadRecorder.state.collectAsState()
@@ -281,163 +304,63 @@ fun HandGesturesAndFloatingBubblesCard(
                     app.preferences.gestureHelmetMode = helmetMode
                     app.preferences.gestureGlovesMode = glovesMode
                     app.preferences.gestureVibrationDamping = vibrationDamping
+                    app.preferences.gestureAdaptiveTerrainEnabled = adaptiveTerrainEnabled
                     app.preferences.gestureViolentAutoPauseEnabled = violentAutoPause
                     app.preferences.gestureViolentGyroThresholdDegS = violentGyroCutoff
                     app.preferences.gestureViolentShockThresholdG = violentShockCutoff
                     app.preferences.gestureViolentResumeDelaySec = violentResumeSec
+                    app.preferences.motionTelemetrySource = telemetrySource
+                    app.preferences.contextSensitiveAssistantEnabled = contextSensitiveAssistant
                     HandGestureCameraService.updateRidingProfile(
                         RidingGestureProfile(
-                            helmetMode = helmetMode,
-                            glovesMode = glovesMode,
-                            vibrationDamping = vibrationDamping,
-                            violentMotionAutoPauseEnabled = violentAutoPause,
-                            violentGyroThresholdDegPerSec = violentGyroCutoff,
-                            violentShockThresholdG = violentShockCutoff,
-                            violentMotionResumeDelaySec = violentResumeSec
+                            damping = VibrationDampingConfig(
+                                dampingLevel = vibrationDamping,
+                                helmetMode = helmetMode,
+                                glovesMode = glovesMode,
+                                adaptiveTerrainEnabled = adaptiveTerrainEnabled
+                            ),
+                            violentProtection = ViolentMotionProtectionConfig(
+                                enabled = violentAutoPause,
+                                gyroCutoffDegPerSec = violentGyroCutoff,
+                                shockCutoffG = violentShockCutoff,
+                                resumeDelaySec = violentResumeSec
+                            ),
+                            telemetrySource = telemetrySource,
+                            contextSensitiveAssistantEnabled = contextSensitiveAssistant
                         )
                     )
                 }
 
+                fun loadVehicleProfile(profile: VehicleRidingProfile) {
+                    app.preferences.applyVehicleProfile(profile)
+                    helmetMode = profile.damping.helmetMode
+                    glovesMode = profile.damping.glovesMode
+                    vibrationDamping = profile.damping.clampedDamping
+                    adaptiveTerrainEnabled = profile.damping.adaptiveTerrainEnabled
+                    violentAutoPause = profile.violentProtection.enabled
+                    violentGyroCutoff = profile.violentProtection.clampedGyroThresholdDegS
+                    violentShockCutoff = profile.violentProtection.clampedShockThresholdG
+                    violentResumeSec = profile.violentProtection.clampedResumeDelaySec
+                    telemetrySource = profile.telemetrySource
+                    contextSensitiveAssistant = profile.contextSensitiveAssistantEnabled
+                    if (profile.lastCalibratedSummary.isNotBlank()) {
+                        lastCalibSummary = profile.lastCalibratedSummary
+                    }
+                    activeVehicleProfileId = profile.id
+                    pushRidingProfile()
+                }
+
+                val activeVehicleProfile = vehicleProfiles.firstOrNull { it.id == activeVehicleProfileId }
+
                 HorizontalDivider(color = MaterialTheme.colorScheme.surface)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Motorcycle & Off-Road Riding Mode (Helmet, Gloves, Gyro Guard)",
+                        text = "Motorcycle, Vehicle Profiles & Terrain Adaptation",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = !helmetMode && !glovesMode && vibrationDamping <= 0.05f,
-                            onClick = {
-                                helmetMode = false
-                                glovesMode = false
-                                vibrationDamping = 0.0f
-                                violentAutoPause = false
-                                pushRidingProfile()
-                            },
-                            label = { Text("Normal") }
-                        )
-                        FilterChip(
-                            selected = helmetMode && glovesMode && vibrationDamping in 0.50f..0.85f,
-                            onClick = {
-                                helmetMode = true
-                                glovesMode = true
-                                vibrationDamping = 0.65f
-                                violentAutoPause = true
-                                violentGyroCutoff = 160f
-                                violentShockCutoff = 1.8f
-                                violentResumeSec = 1.2f
-                                pushRidingProfile()
-                            },
-                            label = { Text("Motorcycle Street") }
-                        )
-                        FilterChip(
-                            selected = helmetMode && glovesMode && vibrationDamping in 1.15f..1.65f,
-                            onClick = {
-                                helmetMode = true
-                                glovesMode = true
-                                vibrationDamping = 1.45f
-                                violentAutoPause = true
-                                violentGyroCutoff = 125f
-                                violentShockCutoff = 1.4f
-                                violentResumeSec = 2.0f
-                                pushRidingProfile()
-                            },
-                            label = { Text("Motorcycle Off-Road") }
-                        )
-                        FilterChip(
-                            selected = helmetMode && glovesMode && vibrationDamping > 1.65f,
-                            onClick = {
-                                helmetMode = true
-                                glovesMode = true
-                                vibrationDamping = 1.85f
-                                violentAutoPause = true
-                                violentGyroCutoff = 100f
-                                violentShockCutoff = 1.1f
-                                violentResumeSec = 2.5f
-                                pushRidingProfile()
-                            },
-                            label = { Text("Extreme Trail / Whoops") }
-                        )
-                    }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Full-Face Motorcycle Helmet Mode", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "Uses accurate visor-tolerant face tracking plus a helmet-shell optical-flow fallback so head nods (Yes) and shakes (No) still work behind a chin bar or dark tinted visor.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = helmetMode,
-                            onCheckedChange = {
-                                helmetMode = it
-                                pushRidingProfile()
-                            }
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Riding Gloves Mode", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "Lowers hand detection confidence threshold (0.35) and relaxes finger-extension geometry for thick leather, textile, or armored motorcycle gloves.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = glovesMode,
-                            onCheckedChange = {
-                                glovesMode = it
-                                pushRidingProfile()
-                            }
-                        )
-                    }
-
-                    // Expanded 0% - 200% Vibration Damping Slider (Street -> V-Twin -> Off-Road -> Extreme Off-Road)
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Motorcycle Vibration Damping", style = MaterialTheme.typography.labelLarge)
-                            Text(
-                                text = formatVibrationDampingLabel(vibrationDamping),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Slider(
-                            value = vibrationDamping,
-                            onValueChange = { value ->
-                                vibrationDamping = ((value * 20f).roundToInt() / 20f).coerceIn(0f, RidingGestureProfile.MAX_VIBRATION_DAMPING)
-                                pushRidingProfile()
-                            },
-                            valueRange = 0.0f..RidingGestureProfile.MAX_VIBRATION_DAMPING,
-                            steps = 19
-                        )
-                        Text(
-                            text = "0–75%: Street · 80–115%: Rough V-Twin · 120–160%: Motorcycle Off-Road (5-frame spike filter + tight shake rejection) · 165–200%: Extreme Single-Track / Whoops.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    // Violent Gyro / Shock Auto-Cancel & Fast Auto-Resume Guard
+                    // 1. Vehicle Profiles (individual motorcycles, mount locations & riding setups)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -452,9 +375,270 @@ fun HandGesturesAndFloatingBubblesCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Violent Gyro & Impact Auto-Cancel", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "Uses your phone's gyroscope & accelerometer to instantly cancel gestures during violent off-road jolts, then quickly auto-resumes once the bike settles.",
+                                    text = "Vehicle Profiles (${vehicleProfiles.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Save separate damping, violent-motion protection, and telemetry setups per motorcycle & phone mount.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    newProfileName = ""
+                                    newProfileMount = PhoneMountLocation.HANDLEBAR
+                                    showSaveProfileDialog = true
+                                }
+                            ) {
+                                Text("+ Save Bike")
+                            }
+                        }
+
+                        if (vehicleProfiles.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                vehicleProfiles.forEach { vp ->
+                                    FilterChip(
+                                        selected = vp.id == activeVehicleProfileId,
+                                        onClick = { loadVehicleProfile(vp) },
+                                        label = { Text("${vp.name} · ${vp.mountLocation.shortLabel}") }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (activeVehicleProfile != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val updated = app.preferences.buildCurrentVehicleProfile(
+                                            id = activeVehicleProfile.id,
+                                            name = activeVehicleProfile.name,
+                                            mountLocation = activeVehicleProfile.mountLocation
+                                        )
+                                        vehicleProfiles = app.preferences.upsertVehicleProfile(updated)
+                                    }
+                                ) {
+                                    Text("Update '${activeVehicleProfile.name}'")
+                                }
+                                TextButton(
+                                    onClick = {
+                                        vehicleProfiles = app.preferences.deleteVehicleProfile(activeVehicleProfile.id)
+                                        activeVehicleProfileId = ""
+                                    }
+                                ) {
+                                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. PANEL A — Vibration Damping (Filters Ordinary Movement While Recognition Stays Active)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "A. Vibration Damping (Ordinary Movement Filtering)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Controls how aggressively ordinary road & trail vibration is filtered while gesture recognition remains active.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(
+                                selected = !helmetMode && !glovesMode && vibrationDamping <= 0.05f,
+                                onClick = {
+                                    helmetMode = false
+                                    glovesMode = false
+                                    vibrationDamping = 0.0f
+                                    pushRidingProfile()
+                                },
+                                label = { Text("Normal") }
+                            )
+                            FilterChip(
+                                selected = helmetMode && glovesMode && vibrationDamping in 0.50f..0.85f,
+                                onClick = {
+                                    helmetMode = true
+                                    glovesMode = true
+                                    vibrationDamping = 0.65f
+                                    pushRidingProfile()
+                                },
+                                label = { Text("Street") }
+                            )
+                            FilterChip(
+                                selected = helmetMode && glovesMode && vibrationDamping in 1.15f..1.65f,
+                                onClick = {
+                                    helmetMode = true
+                                    glovesMode = true
+                                    vibrationDamping = 1.45f
+                                    pushRidingProfile()
+                                },
+                                label = { Text("Off-Road") }
+                            )
+                            FilterChip(
+                                selected = helmetMode && glovesMode && vibrationDamping > 1.65f,
+                                onClick = {
+                                    helmetMode = true
+                                    glovesMode = true
+                                    vibrationDamping = 1.85f
+                                    pushRidingProfile()
+                                },
+                                label = { Text("Extreme Trail") }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Full-Face Motorcycle Helmet Mode", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Visor-tolerant face tracking + helmet-shell optical-flow fallback for nods & shakes behind chin bars or tinted visors.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = helmetMode,
+                                onCheckedChange = {
+                                    helmetMode = it
+                                    pushRidingProfile()
+                                }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Riding Gloves Mode", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Lowers hand confidence (0.35) and relaxes finger-extension geometry for leather/armored riding gloves.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = glovesMode,
+                                onCheckedChange = {
+                                    glovesMode = it
+                                    pushRidingProfile()
+                                }
+                            )
+                        }
+
+                        // Expanded 0% - 200% Vibration Damping Slider
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Baseline Vibration Damping", style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    text = formatVibrationDampingLabel(vibrationDamping),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Slider(
+                                value = vibrationDamping,
+                                onValueChange = { value ->
+                                    vibrationDamping = ((value * 20f).roundToInt() / 20f).coerceIn(0f, RidingGestureProfile.MAX_VIBRATION_DAMPING)
+                                    pushRidingProfile()
+                                },
+                                valueRange = 0.0f..RidingGestureProfile.MAX_VIBRATION_DAMPING,
+                                steps = 19
+                            )
+                            Text(
+                                text = "0–75%: Street · 80–115%: Rough V-Twin · 120–160%: Off-Road (5-frame median) · 165–200%: Extreme Single-Track.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        // Terrain-Aware Adaptive Damping Toggle
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Terrain-Aware Adaptive Damping", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Classifies Highway, Gravel, Washboard, Rough Trail, and Aggressive Single-Track in a bounded window and automatically scales effective damping without changing your violent-motion cutoffs.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = adaptiveTerrainEnabled,
+                                onCheckedChange = {
+                                    adaptiveTerrainEnabled = it
+                                    pushRidingProfile()
+                                }
+                            )
+                        }
+
+                        if (gestureState.isCameraActive || liveRideContext.isFresh()) {
+                            val activeTerrain = if (gestureState.isCameraActive) gestureState.detectedTerrain else liveRideContext.terrain
+                            val effPct = ((if (gestureState.isCameraActive) gestureState.effectiveDamping else vibrationDamping) * 100f).roundToInt()
+                            Text(
+                                text = "Live Terrain: ${activeTerrain.label} · Effective Damping: $effPct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+
+                    // 3. PANEL B — Violent-Motion Protection (Temporarily Stops Recognition Altogether)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "B. Violent-Motion Protection (Temporary Auto-Stop)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    "Separate from damping: determines when gesture recognition stops altogether during violent handlebar snaps or impacts, then rapidly auto-resumes after calm motion.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -567,16 +751,18 @@ fun HandGesturesAndFloatingBubblesCard(
                                     text = if (gestureState.isViolentMotionPaused) {
                                         String.format(
                                             Locale.US,
-                                            "IMU Guard: PAUSED (%s · resuming in %.1fs)",
+                                            "Protection: PAUSED (%s · resuming in %.1fs · %s)",
                                             gestureState.violentPauseReason,
-                                            gestureState.violentResumeCountdownSec
+                                            gestureState.violentResumeCountdownSec,
+                                            gestureState.telemetrySourceLabel
                                         )
                                     } else {
                                         String.format(
                                             Locale.US,
-                                            "Live IMU: %.0f°/s · %.2f G (Clear)",
+                                            "Protection Clear · %.0f°/s · %.2f G (%s)",
                                             gestureState.liveGyroDegPerSec,
-                                            gestureState.liveShockG
+                                            gestureState.liveShockG,
+                                            gestureState.telemetrySourceLabel
                                         )
                                     },
                                     style = MaterialTheme.typography.labelSmall,
@@ -590,7 +776,7 @@ fun HandGesturesAndFloatingBubblesCard(
                         }
                     }
 
-                    // Off-Road Learning / Calibration Mode
+                    // 4. PANEL C — Vehicle Computer Telemetry & Context-Sensitive Assistant
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -600,12 +786,124 @@ fun HandGesturesAndFloatingBubblesCard(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Off-Road Learning & Calibration Mode",
+                            text = "C. Vehicle Computer Telemetry & Context-Sensitive Assistant",
                             style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "Mount your phone on the bike and ride over your typical trail or rough road. Learning Mode measures live gyro & G-force spikes and calculates your exact Off-Road damping, gyro cutoff, shock cutoff, and resume timer.",
+                            text = "Accepts motion & speed telemetry from your motorcycle's onboard computer, CAN-bus/OBD-II bridge, DMD2, or Tasker via broadcast action `com.assistant.gemini.ACTION_VEHICLE_TELEMETRY` (extras: speed_kph/speed_mph, lean_angle_deg, gyro_deg_s, shock_g, rpm, gear, source_name).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MotionTelemetrySource.entries.forEach { src ->
+                                FilterChip(
+                                    selected = telemetrySource == src,
+                                    onClick = {
+                                        telemetrySource = src
+                                        pushRidingProfile()
+                                    },
+                                    label = { Text(src.shortLabel) }
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val pkt = latestBikePacket
+                            val bikeStatusText = if (pkt != null) {
+                                val speedStr = pkt.speedKph?.let { String.format(Locale.US, "%.0f km/h", it) } ?: "—"
+                                val gyroStr = pkt.gyroDegPerSec?.let { String.format(Locale.US, "%.0f°/s", it) } ?: "—"
+                                val shockStr = pkt.shockG?.let { String.format(Locale.US, "%.2fG", it) } ?: "—"
+                                "Last Bike Packet (${pkt.sourceName}): $speedStr · $gyroStr · $shockStr"
+                            } else {
+                                "No vehicle computer packets received yet (Phone IMU active)."
+                            }
+                            Text(
+                                text = bikeStatusText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (pkt != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    VehicleTelemetryBridge.ingest(
+                                        VehicleTelemetryPacket(
+                                            speedKph = 64f,
+                                            leanAngleDeg = 14f,
+                                            gyroDegPerSec = 52f,
+                                            shockG = 0.58f,
+                                            rpm = 4800,
+                                            gear = 4,
+                                            sourceName = "Simulated Bike ECU"
+                                        )
+                                    )
+                                }
+                            ) {
+                                Text("Test Packet")
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.background)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Context-Sensitive Assistant", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Automatically adjusts AI response style for Stationary (full detail), Cruising (concise eyes-free), or Rough Terrain (ultra-brief 1-sentence safety replies).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = contextSensitiveAssistant,
+                                onCheckedChange = {
+                                    contextSensitiveAssistant = it
+                                    pushRidingProfile()
+                                }
+                            )
+                        }
+
+                        if (contextSensitiveAssistant) {
+                            val activeCtx = if (gestureState.isCameraActive) gestureState.assistantContext else liveRideContext.assistantContext
+                            val activeTerrain = if (gestureState.isCameraActive) gestureState.detectedTerrain else liveRideContext.terrain
+                            Text(
+                                text = "Assistant Context: ${activeCtx.label} (${activeTerrain.label})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+
+                    // 5. PANEL D — Streaming O(1) Off-Road Learning / Calibration Mode
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "D. Streaming Off-Road Learning Mode (O(1) Constant Memory)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Uses streaming quantile statistics (constant RAM — safe for unlimited Free-Ride sessions) from your chosen telemetry source to calibrate both Vibration Damping and Violent-Motion Protection separately.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -629,7 +927,14 @@ fun HandGesturesAndFloatingBubblesCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             if (!calibState.isLearning) {
-                                Button(onClick = { offRoadRecorder.startLearning(calibDurationSec) }) {
+                                Button(
+                                    onClick = {
+                                        offRoadRecorder.startLearning(
+                                            durationSec = calibDurationSec,
+                                            telemetrySource = telemetrySource
+                                        )
+                                    }
+                                ) {
                                     Text(if (calibState.recommendation != null) "Re-Learn Ride Profile" else "Start Off-Road Learning")
                                 }
                             } else {
@@ -652,8 +957,10 @@ fun HandGesturesAndFloatingBubblesCard(
                             Text(
                                 text = String.format(
                                     Locale.US,
-                                    "Learning %.0fs · Live: %.0f°/s · %.2fG · Peaks: %.0f°/s · %.2fG (%d samples)",
+                                    "Learning %.0fs (%s · %s) · Live: %.0f°/s · %.2fG · Peaks: %.0f°/s · %.2fG (%d streaming samples)",
                                     calibState.elapsedSec,
+                                    calibState.liveTerrain.label,
+                                    calibState.activeSourceLabel,
                                     calibState.liveGyroDegS,
                                     calibState.liveShockG,
                                     calibState.peakGyroDegS,
@@ -671,21 +978,50 @@ fun HandGesturesAndFloatingBubblesCard(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.secondary
                             )
-                            Button(
-                                onClick = {
-                                    helmetMode = true
-                                    glovesMode = true
-                                    vibrationDamping = rec.recommendedDamping
-                                    violentAutoPause = true
-                                    violentGyroCutoff = rec.recommendedGyroThresholdDegS
-                                    violentShockCutoff = rec.recommendedShockThresholdG
-                                    violentResumeSec = rec.recommendedResumeDelaySec
-                                    lastCalibSummary = rec.summaryText
-                                    app.preferences.gestureLastOffRoadCalibrationSummary = rec.summaryText
-                                    pushRidingProfile()
-                                }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("Apply Learned Off-Road Settings")
+                                Button(
+                                    onClick = {
+                                        helmetMode = rec.recommendedDampingConfig.helmetMode
+                                        glovesMode = rec.recommendedDampingConfig.glovesMode
+                                        vibrationDamping = rec.recommendedDampingConfig.clampedDamping
+                                        violentAutoPause = rec.recommendedProtectionConfig.enabled
+                                        violentGyroCutoff = rec.recommendedProtectionConfig.clampedGyroThresholdDegS
+                                        violentShockCutoff = rec.recommendedProtectionConfig.clampedShockThresholdG
+                                        violentResumeSec = rec.recommendedProtectionConfig.clampedResumeDelaySec
+                                        lastCalibSummary = rec.summaryText
+                                        app.preferences.gestureLastOffRoadCalibrationSummary = rec.summaryText
+                                        pushRidingProfile()
+                                    }
+                                ) {
+                                    Text("Apply Learned Settings")
+                                }
+                                if (activeVehicleProfile != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            helmetMode = rec.recommendedDampingConfig.helmetMode
+                                            glovesMode = rec.recommendedDampingConfig.glovesMode
+                                            vibrationDamping = rec.recommendedDampingConfig.clampedDamping
+                                            violentAutoPause = rec.recommendedProtectionConfig.enabled
+                                            violentGyroCutoff = rec.recommendedProtectionConfig.clampedGyroThresholdDegS
+                                            violentShockCutoff = rec.recommendedProtectionConfig.clampedShockThresholdG
+                                            violentResumeSec = rec.recommendedProtectionConfig.clampedResumeDelaySec
+                                            lastCalibSummary = rec.summaryText
+                                            app.preferences.gestureLastOffRoadCalibrationSummary = rec.summaryText
+                                            pushRidingProfile()
+                                            val updated = app.preferences.buildCurrentVehicleProfile(
+                                                id = activeVehicleProfile.id,
+                                                name = activeVehicleProfile.name,
+                                                mountLocation = activeVehicleProfile.mountLocation
+                                            )
+                                            vehicleProfiles = app.preferences.upsertVehicleProfile(updated)
+                                        }
+                                    ) {
+                                        Text("Apply & Update '${activeVehicleProfile.name}'")
+                                    }
+                                }
                             }
                         }
 
@@ -703,6 +1039,66 @@ fun HandGesturesAndFloatingBubblesCard(
                             )
                         }
                     }
+                }
+
+                if (showSaveProfileDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showSaveProfileDialog = false },
+                        title = { Text("Save Vehicle Profile") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    "Saves your current Vibration Damping, Violent-Motion Protection, Telemetry Source, and Context-Sensitive Assistant settings for this motorcycle & mount.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                OutlinedTextField(
+                                    value = newProfileName,
+                                    onValueChange = { newProfileName = it },
+                                    label = { Text("Bike / Config Name") },
+                                    placeholder = { Text("e.g. KTM 890 Adv Single-Track") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text("Phone Mounting Location:", style = MaterialTheme.typography.labelMedium)
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    PhoneMountLocation.entries.forEach { loc ->
+                                        FilterChip(
+                                            selected = newProfileMount == loc,
+                                            onClick = { newProfileMount = loc },
+                                            label = { Text(loc.shortLabel) }
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                enabled = newProfileName.trim().isNotEmpty(),
+                                onClick = {
+                                    pushRidingProfile()
+                                    val profile = app.preferences.buildCurrentVehicleProfile(
+                                        id = UUID.randomUUID().toString(),
+                                        name = newProfileName.trim(),
+                                        mountLocation = newProfileMount
+                                    )
+                                    vehicleProfiles = app.preferences.upsertVehicleProfile(profile)
+                                    app.preferences.activeVehicleProfileId = profile.id
+                                    activeVehicleProfileId = profile.id
+                                    showSaveProfileDialog = false
+                                }
+                            ) {
+                                Text("Save Profile")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showSaveProfileDialog = false }) {
+                                Text("Cancel")
+                            }
+                        }
+                    )
                 }
 
                 // Built-in Head & Motion Gestures Summary

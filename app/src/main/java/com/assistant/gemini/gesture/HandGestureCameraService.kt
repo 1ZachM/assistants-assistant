@@ -70,7 +70,12 @@ data class HandGestureUiState(
     val violentPauseReason: String = "",
     val violentResumeCountdownSec: Float = 0f,
     val liveGyroDegPerSec: Float = 0f,
-    val liveShockG: Float = 0f
+    val liveShockG: Float = 0f,
+    val detectedTerrain: TerrainState = TerrainState.STATIONARY,
+    val assistantContext: RideAssistantContext = RideAssistantContext.STATIONARY,
+    val effectiveDamping: Float = 0f,
+    val telemetrySourceLabel: String = "Phone IMU",
+    val liveSpeedKph: Float? = null
 )
 
 /**
@@ -80,8 +85,10 @@ data class HandGestureUiState(
  * - **1-Finger Nose Touch ("Boop")** → Configurable action (default: Shhh! Privacy Mute / Stop AI)
  * - **1–5 Fingers Held Up** → Configurable commands or numbered answers (MediaPipe Hand Landmarker)
  * - **Wave & Directional Swipes** → Optical-flow hand motion control
- * - **IMU Gyro + Shock Auto-Cancel Guard** → Instantly cancels & pauses gestures during violent
- *   off-road motorcycle jolts and auto-resumes after the configured calm interval.
+ * - **Separated Vibration Damping & Terrain-Aware Adaptive Damping** → Filters ordinary road/trail
+ *   chatter while gesture recognition stays active.
+ * - **Separated Violent-Motion Protection (Phone IMU or Vehicle Computer)** → Instantly cancels &
+ *   pauses gestures during violent jolts and auto-resumes after the configured calm interval.
  *
  * Respects user-selected [GesturePowerMode]: Fast Charging Only, Slow + Fast Charging, or No Charging Needed.
  */
@@ -95,11 +102,13 @@ class HandGestureCameraService : Service() {
     private val fingerClassifier = FingerCountAndNoseClassifier()
     private val customGestureMatcher = CustomGestureMatcher()
     private val rideMotionGuard = RideMotionGuard()
+    private val terrainClassifier = TerrainClassifier()
 
     private var sensorManager: SensorManager? = null
     private var imuRegistered = false
     @Volatile private var latestGyroDegS: Float = 0f
     @Volatile private var latestShockG: Float = 0f
+    @Volatile private var latestTerrainSnapshot: TerrainClassificationSnapshot = TerrainClassificationSnapshot()
     @Volatile private var lastImuUiUpdateMs: Long = 0L
 
     private val imuListener = object : SensorEventListener {
@@ -125,11 +134,33 @@ class HandGestureCameraService : Service() {
                 }
             }
 
-            val guardStatus = rideMotionGuard.evaluateSample(
-                gyroDegPerSec = latestGyroDegS,
-                shockG = latestShockG,
+            val profile = _ridingProfile.value
+            val resolved = VehicleTelemetryBridge.resolveEffectiveMotion(
+                phoneGyroDegS = latestGyroDegS,
+                phoneShockG = latestShockG,
+                source = profile.telemetrySource,
+                nowMs = now
+            )
+
+            // 1. Bounded-window terrain classification & adaptive vibration damping
+            val terrainSnap = terrainClassifier.recordAndClassify(
+                gyroDegPerSec = resolved.gyroDegPerSec,
+                shockG = resolved.shockG,
                 timestampMs = now,
-                profile = _ridingProfile.value
+                speedKph = resolved.speedKph
+            )
+            latestTerrainSnapshot = terrainSnap
+            val effectiveDamping = TerrainClassifier.computeEffectiveDamping(
+                dampingConfig = profile.damping,
+                terrain = terrainSnap.terrain
+            )
+
+            // 2. Separated Violent-Motion Protection (temporary auto-stop & auto-resume)
+            val guardStatus = rideMotionGuard.evaluateSample(
+                gyroDegPerSec = resolved.gyroDegPerSec,
+                shockG = resolved.shockG,
+                timestampMs = now,
+                protection = profile.violentProtection
             )
             if (guardStatus.justEnteredPause) {
                 motionClassifier.reset()
@@ -138,17 +169,33 @@ class HandGestureCameraService : Service() {
                 customGestureMatcher.reset()
                 AppLogger.info(
                     "HandGesture",
-                    "IMU auto-paused gestures (${guardStatus.pauseReason}; resume in ${guardStatus.remainingResumeSec}s)."
+                    "Violent-motion protection paused gestures (${guardStatus.pauseReason}; source=${resolved.sourceLabel}; resume in ${guardStatus.remainingResumeSec}s)."
                 )
             }
             if (guardStatus.justEnteredPause || guardStatus.justResumed || now - lastImuUiUpdateMs >= 250L) {
                 lastImuUiUpdateMs = now
+                VehicleTelemetryBridge.updateRideContext(
+                    RideContextSnapshot(
+                        terrain = terrainSnap.terrain,
+                        assistantContext = terrainSnap.assistantContext,
+                        effectiveDamping = effectiveDamping,
+                        speedKph = resolved.speedKph,
+                        leanAngleDeg = resolved.leanAngleDeg,
+                        telemetrySourceLabel = resolved.sourceLabel,
+                        updatedAtMs = now
+                    )
+                )
                 _state.value = _state.value.copy(
                     isViolentMotionPaused = guardStatus.isPaused,
                     violentPauseReason = guardStatus.pauseReason,
                     violentResumeCountdownSec = guardStatus.remainingResumeSec,
                     liveGyroDegPerSec = guardStatus.liveGyroDegPerSec,
-                    liveShockG = guardStatus.liveShockG
+                    liveShockG = guardStatus.liveShockG,
+                    detectedTerrain = terrainSnap.terrain,
+                    assistantContext = terrainSnap.assistantContext,
+                    effectiveDamping = effectiveDamping,
+                    telemetrySourceLabel = resolved.sourceLabel,
+                    liveSpeedKph = resolved.speedKph
                 )
             }
         }
@@ -392,6 +439,8 @@ class HandGestureCameraService : Service() {
             ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         if (gyro == null && linAccel == null) return
         rideMotionGuard.reset()
+        terrainClassifier.reset()
+        latestTerrainSnapshot = TerrainClassificationSnapshot()
         latestGyroDegS = 0f
         latestShockG = 0f
         gyro?.let { sm.registerListener(imuListener, it, SensorManager.SENSOR_DELAY_GAME) }
@@ -404,6 +453,8 @@ class HandGestureCameraService : Service() {
         runCatching { sensorManager?.unregisterListener(imuListener) }
         imuRegistered = false
         rideMotionGuard.reset()
+        terrainClassifier.reset()
+        latestTerrainSnapshot = TerrainClassificationSnapshot()
         _state.value = _state.value.copy(
             isViolentMotionPaused = false,
             violentPauseReason = "",
@@ -555,16 +606,27 @@ class HandGestureCameraService : Service() {
 
     private fun analyzeImage(image: Image, timestampMs: Long) {
         val app = application as? AssistantApp
-        val profile = _ridingProfile.value
+        val baseProfile = _ridingProfile.value
+        val resolved = VehicleTelemetryBridge.resolveEffectiveMotion(
+            phoneGyroDegS = latestGyroDegS,
+            phoneShockG = latestShockG,
+            source = baseProfile.telemetrySource,
+            nowMs = timestampMs
+        )
+        val effectiveDamping = TerrainClassifier.computeEffectiveDamping(
+            dampingConfig = baseProfile.damping,
+            terrain = latestTerrainSnapshot.terrain
+        )
+        val profile = baseProfile.withEffectiveDamping(effectiveDamping)
         applySensitivityAndRidingValues(_headSensitivity.value, _handSensitivity.value, profile)
 
-        // IMU Violent-Motion Auto-Cancel Guard: skip gesture inference while off-road jolts/spins
-        // are active and auto-resume smoothly once calm riding persists for resumeDelaySec.
+        // Separated Violent-Motion Protection: stop gesture inference completely while violent
+        // gyro/shock events are active and auto-resume smoothly once calm riding persists.
         val guardStatus = rideMotionGuard.evaluateSample(
-            gyroDegPerSec = latestGyroDegS,
-            shockG = latestShockG,
+            gyroDegPerSec = resolved.gyroDegPerSec,
+            shockG = resolved.shockG,
             timestampMs = timestampMs,
-            profile = profile
+            protection = baseProfile.violentProtection
         )
         if (guardStatus.isPaused) {
             motionClassifier.reset()

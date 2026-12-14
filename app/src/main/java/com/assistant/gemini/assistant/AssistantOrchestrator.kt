@@ -259,7 +259,7 @@ class AssistantOrchestrator(
             knowledgeDocCount = knowledgeCount
         )
 
-        return AssistantTools.systemPrompt(
+        val basePrompt = AssistantTools.systemPrompt(
             defaultOsmAndProfile = preferences.osmandDefaultProfile,
             enabledApps = enabledApps,
             taskerAvailable = taskerOk,
@@ -269,6 +269,12 @@ class AssistantOrchestrator(
             knowledgeBaseBlock = knowledgeBlock,
             liveCapabilities = liveCaps
         )
+        val ridingContextBlock = if (preferences.contextSensitiveAssistantEnabled) {
+            com.assistant.gemini.gesture.VehicleTelemetryBridge.rideContext.value.formatForSystemPrompt()
+        } else {
+            ""
+        }
+        return if (ridingContextBlock.isBlank()) basePrompt else "$basePrompt\n$ridingContextBlock"
     }
 
     private fun scheduleBackgroundMemoryExtraction(userUtterance: String, assistantReply: String) {

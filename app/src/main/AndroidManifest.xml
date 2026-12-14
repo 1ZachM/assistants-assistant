@@ -234,5 +234,14 @@
                 <action android:name="com.assistant.gemini.wear.ACTION_STOP_VOICE" />
             </intent-filter>
         </receiver>
+
+        <!-- Open motorcycle / vehicle computer telemetry broadcast receiver (CAN-bus, OBD-II, DMD2, Tasker) -->
+        <receiver
+            android:name=".gesture.VehicleTelemetryReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.assistant.gemini.ACTION_VEHICLE_TELEMETRY" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

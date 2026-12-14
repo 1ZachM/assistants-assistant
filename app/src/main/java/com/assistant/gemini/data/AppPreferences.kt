@@ -579,15 +579,120 @@ class AppPreferences internal constructor(
         get() = prefs.getString(KEY_GESTURE_OFFROAD_CALIB_SUMMARY, "") ?: ""
         set(value) = prefs.edit().putString(KEY_GESTURE_OFFROAD_CALIB_SUMMARY, value).apply()
 
+    var gestureAdaptiveTerrainEnabled: Boolean
+        get() = prefs.getBoolean(KEY_GESTURE_ADAPTIVE_TERRAIN, false)
+        set(value) = prefs.edit().putBoolean(KEY_GESTURE_ADAPTIVE_TERRAIN, value).apply()
+
+    var contextSensitiveAssistantEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CONTEXT_SENSITIVE_ASSISTANT, false)
+        set(value) = prefs.edit().putBoolean(KEY_CONTEXT_SENSITIVE_ASSISTANT, value).apply()
+
+    var motionTelemetrySource: com.assistant.gemini.gesture.MotionTelemetrySource
+        get() {
+            val raw = prefs.getString(
+                KEY_MOTION_TELEMETRY_SOURCE,
+                com.assistant.gemini.gesture.MotionTelemetrySource.PHONE_IMU.name
+            )
+            return runCatching {
+                com.assistant.gemini.gesture.MotionTelemetrySource.valueOf(raw ?: "")
+            }.getOrDefault(com.assistant.gemini.gesture.MotionTelemetrySource.PHONE_IMU)
+        }
+        set(value) = prefs.edit().putString(KEY_MOTION_TELEMETRY_SOURCE, value.name).apply()
+
+    var activeVehicleProfileId: String
+        get() = prefs.getString(KEY_ACTIVE_VEHICLE_PROFILE_ID, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_ACTIVE_VEHICLE_PROFILE_ID, value.trim()).apply()
+
+    var vehicleProfilesJson: String
+        get() = prefs.getString(KEY_VEHICLE_PROFILES_JSON, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_VEHICLE_PROFILES_JSON, value).apply()
+
+    fun getVehicleProfiles(): List<com.assistant.gemini.gesture.VehicleRidingProfile> {
+        val raw = vehicleProfilesJson
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<com.assistant.gemini.gesture.VehicleRidingProfile>>(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveVehicleProfiles(list: List<com.assistant.gemini.gesture.VehicleRidingProfile>) {
+        vehicleProfilesJson = json.encodeToString(list)
+    }
+
+    fun upsertVehicleProfile(profile: com.assistant.gemini.gesture.VehicleRidingProfile): List<com.assistant.gemini.gesture.VehicleRidingProfile> {
+        val current = getVehicleProfiles().toMutableList()
+        val existingIdx = current.indexOfFirst { it.id == profile.id }
+        if (existingIdx >= 0) {
+            current[existingIdx] = profile
+        } else {
+            current.add(profile)
+        }
+        saveVehicleProfiles(current)
+        return current
+    }
+
+    fun deleteVehicleProfile(profileId: String): List<com.assistant.gemini.gesture.VehicleRidingProfile> {
+        val updated = getVehicleProfiles().filterNot { it.id == profileId }
+        saveVehicleProfiles(updated)
+        if (activeVehicleProfileId == profileId) {
+            activeVehicleProfileId = ""
+        }
+        return updated
+    }
+
+    fun applyVehicleProfile(profile: com.assistant.gemini.gesture.VehicleRidingProfile) {
+        gestureHelmetMode = profile.damping.helmetMode
+        gestureGlovesMode = profile.damping.glovesMode
+        gestureVibrationDamping = profile.damping.clampedDamping
+        gestureAdaptiveTerrainEnabled = profile.damping.adaptiveTerrainEnabled
+        gestureViolentAutoPauseEnabled = profile.violentProtection.enabled
+        gestureViolentGyroThresholdDegS = profile.violentProtection.clampedGyroThresholdDegS
+        gestureViolentShockThresholdG = profile.violentProtection.clampedShockThresholdG
+        gestureViolentResumeDelaySec = profile.violentProtection.clampedResumeDelaySec
+        motionTelemetrySource = profile.telemetrySource
+        contextSensitiveAssistantEnabled = profile.contextSensitiveAssistantEnabled
+        if (profile.lastCalibratedSummary.isNotBlank()) {
+            gestureLastOffRoadCalibrationSummary = profile.lastCalibratedSummary
+        }
+        activeVehicleProfileId = profile.id
+    }
+
+    fun buildCurrentVehicleProfile(
+        id: String,
+        name: String,
+        mountLocation: com.assistant.gemini.gesture.PhoneMountLocation,
+        nowMs: Long = System.currentTimeMillis()
+    ): com.assistant.gemini.gesture.VehicleRidingProfile {
+        val composite = currentRidingGestureProfile()
+        return com.assistant.gemini.gesture.VehicleRidingProfile(
+            id = id,
+            name = name.trim(),
+            mountLocation = mountLocation,
+            damping = composite.damping,
+            violentProtection = composite.violentProtection,
+            telemetrySource = composite.telemetrySource,
+            contextSensitiveAssistantEnabled = composite.contextSensitiveAssistantEnabled,
+            lastCalibratedSummary = gestureLastOffRoadCalibrationSummary,
+            updatedAtMs = nowMs
+        )
+    }
+
     fun currentRidingGestureProfile(): com.assistant.gemini.gesture.RidingGestureProfile =
         com.assistant.gemini.gesture.RidingGestureProfile(
-            helmetMode = gestureHelmetMode,
-            glovesMode = gestureGlovesMode,
-            vibrationDamping = gestureVibrationDamping,
-            violentMotionAutoPauseEnabled = gestureViolentAutoPauseEnabled,
-            violentGyroThresholdDegPerSec = gestureViolentGyroThresholdDegS,
-            violentShockThresholdG = gestureViolentShockThresholdG,
-            violentMotionResumeDelaySec = gestureViolentResumeDelaySec
+            damping = com.assistant.gemini.gesture.VibrationDampingConfig(
+                dampingLevel = gestureVibrationDamping,
+                helmetMode = gestureHelmetMode,
+                glovesMode = gestureGlovesMode,
+                adaptiveTerrainEnabled = gestureAdaptiveTerrainEnabled
+            ),
+            violentProtection = com.assistant.gemini.gesture.ViolentMotionProtectionConfig(
+                enabled = gestureViolentAutoPauseEnabled,
+                gyroCutoffDegPerSec = gestureViolentGyroThresholdDegS,
+                shockCutoffG = gestureViolentShockThresholdG,
+                resumeDelaySec = gestureViolentResumeDelaySec
+            ),
+            telemetrySource = motionTelemetrySource,
+            contextSensitiveAssistantEnabled = contextSensitiveAssistantEnabled
         )
 
     // --- Low-Battery Auto-Shutoff (Battery Guard) ---
@@ -1183,6 +1288,11 @@ class AppPreferences internal constructor(
         private const val KEY_GESTURE_VIOLENT_SHOCK_G = "gesture_violent_shock_g"
         private const val KEY_GESTURE_VIOLENT_RESUME_SEC = "gesture_violent_resume_sec"
         private const val KEY_GESTURE_OFFROAD_CALIB_SUMMARY = "gesture_offroad_calib_summary"
+        private const val KEY_GESTURE_ADAPTIVE_TERRAIN = "gesture_adaptive_terrain_enabled"
+        private const val KEY_CONTEXT_SENSITIVE_ASSISTANT = "context_sensitive_assistant_enabled"
+        private const val KEY_MOTION_TELEMETRY_SOURCE = "motion_telemetry_source"
+        private const val KEY_ACTIVE_VEHICLE_PROFILE_ID = "active_vehicle_profile_id"
+        private const val KEY_VEHICLE_PROFILES_JSON = "vehicle_profiles_json"
         const val DEFAULT_VIBRATION_DAMPING = 0.0f
         val VIOLENT_RESUME_PRESETS_SEC = listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 5.0f)
         private const val KEY_BATTERY_GUARD_ENABLED = "battery_guard_enabled"
