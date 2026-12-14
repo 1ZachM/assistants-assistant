@@ -286,67 +286,125 @@ class StreamingQuantileStats(
 
 data class TerrainClassificationSnapshot(
     val terrain: TerrainState = TerrainState.STATIONARY,
+    val rawCandidateTerrain: TerrainState = TerrainState.STATIONARY,
     val assistantContext: RideAssistantContext = RideAssistantContext.STATIONARY,
     val windowP90GyroDegS: Float = 0f,
     val windowP90ShockG: Float = 0f,
     val chatterRateHz: Float = 0f,
-    val sampleCountInWindow: Int = 0
+    val sampleCountInWindow: Int = 0,
+    val validGyroCountInWindow: Int = 0,
+    val validShockCountInWindow: Int = 0,
+    val isDegradedSensorData: Boolean = false
 )
 
 /**
  * Fixed-memory bounded rolling-window **Terrain Classifier** (`windowCapacity = 96` samples,
- * O(1) memory) that classifies live motion telemetry into:
- * - [TerrainState.STATIONARY]
- * - [TerrainState.HIGHWAY_CRUISE]
- * - [TerrainState.GRAVEL_ROAD]
- * - [TerrainState.WASHBOARD]
- * - [TerrainState.ROUGH_TRAIL]
- * - [TerrainState.AGGRESSIVE_SINGLE_TRACK]
- *
- * Also derives [RideAssistantContext] (`STATIONARY`, `CRUISING`, `ROUGH_TERRAIN`) and computes
- * terrain-aware adaptive vibration damping without ever mutating violent-motion protection.
+ * O(1) memory) with **asymmetric terrain hysteresis** (fast upshift to rougher terrain, steady
+ * downshift to calmer terrain to prevent flicker) and explicit 4-state measurement semantics
+ * (`VALID`, `MISSING`, `STALE`, `INVALID`) so missing sensors never masquerade as smooth riding.
  */
-class TerrainClassifier(private val windowCapacity: Int = 96) {
+class TerrainClassifier(
+    private val windowCapacity: Int = 96,
+    private val upshiftHoldMs: Long = 800L,
+    private val downshiftHoldMs: Long = 2_400L
+) {
 
-    private val gyroRing = FloatArray(windowCapacity)
-    private val shockRing = FloatArray(windowCapacity)
+    private val gyroRing = FloatArray(windowCapacity) { Float.NaN }
+    private val shockRing = FloatArray(windowCapacity) { Float.NaN }
     private val timeRing = LongArray(windowCapacity)
     private var writeIndex = 0
     private var filledCount = 0
 
+    private var committedTerrain: TerrainState = TerrainState.STATIONARY
+    private var hasInitialCommit: Boolean = false
+    private var pendingCandidate: TerrainState? = null
+    private var pendingSinceMs: Long = 0L
+
     fun reset() {
-        gyroRing.fill(0f)
-        shockRing.fill(0f)
+        gyroRing.fill(Float.NaN)
+        shockRing.fill(Float.NaN)
         timeRing.fill(0L)
         writeIndex = 0
         filledCount = 0
+        committedTerrain = TerrainState.STATIONARY
+        hasInitialCommit = false
+        pendingCandidate = null
+        pendingSinceMs = 0L
     }
 
+    /** Compatibility overload assuming both axes are VALID measurements. */
     fun recordAndClassify(
         gyroDegPerSec: Float,
         shockG: Float,
         timestampMs: Long,
         speedKph: Float? = null
+    ): TerrainClassificationSnapshot = recordAndClassify(
+        gyroDegPerSec = gyroDegPerSec,
+        shockG = shockG,
+        timestampMs = timestampMs,
+        speedKph = speedKph,
+        gyroStatus = if (gyroDegPerSec.isFinite() && gyroDegPerSec >= 0f) MeasurementStatus.VALID else MeasurementStatus.INVALID,
+        shockStatus = if (shockG.isFinite() && shockG >= 0f) MeasurementStatus.VALID else MeasurementStatus.INVALID
+    )
+
+    fun recordAndClassify(
+        gyroDegPerSec: Float?,
+        shockG: Float?,
+        timestampMs: Long,
+        speedKph: Float? = null,
+        gyroStatus: MeasurementStatus = MeasurementStatus.VALID,
+        shockStatus: MeasurementStatus = MeasurementStatus.VALID
     ): TerrainClassificationSnapshot {
-        gyroRing[writeIndex] = gyroDegPerSec.coerceAtLeast(0f)
-        shockRing[writeIndex] = shockG.coerceAtLeast(0f)
+        val validGyro = if (gyroStatus == MeasurementStatus.VALID && gyroDegPerSec != null && gyroDegPerSec.isFinite() && gyroDegPerSec >= 0f) {
+            gyroDegPerSec
+        } else {
+            Float.NaN
+        }
+        val validShock = if (shockStatus == MeasurementStatus.VALID && shockG != null && shockG.isFinite() && shockG >= 0f) {
+            shockG
+        } else {
+            Float.NaN
+        }
+
+        // If BOTH motion axes are missing/stale/invalid, do NOT inject synthetic zeros into the
+        // window — preserve last committed terrain and flag degraded sensor status!
+        if (validGyro.isNaN() && validShock.isNaN()) {
+            val fallbackTerrain = if (!hasInitialCommit && speedKph != null && speedKph >= 12f) {
+                TerrainState.HIGHWAY_CRUISE
+            } else {
+                committedTerrain
+            }
+            return TerrainClassificationSnapshot(
+                terrain = fallbackTerrain,
+                rawCandidateTerrain = fallbackTerrain,
+                assistantContext = deriveAssistantContext(fallbackTerrain, speedKph),
+                sampleCountInWindow = filledCount,
+                isDegradedSensorData = true
+            )
+        }
+
+        gyroRing[writeIndex] = validGyro
+        shockRing[writeIndex] = validShock
         timeRing[writeIndex] = timestampMs
         writeIndex = (writeIndex + 1) % windowCapacity
         if (filledCount < windowCapacity) filledCount++
 
         if (filledCount < 6) {
-            val ctx = deriveAssistantContext(TerrainState.STATIONARY, speedKph)
+            val earlyTerrain = if (speedKph != null && speedKph >= 12f) TerrainState.HIGHWAY_CRUISE else TerrainState.STATIONARY
             return TerrainClassificationSnapshot(
-                terrain = if (speedKph != null && speedKph >= 12f) TerrainState.HIGHWAY_CRUISE else TerrainState.STATIONARY,
-                assistantContext = ctx,
+                terrain = earlyTerrain,
+                rawCandidateTerrain = earlyTerrain,
+                assistantContext = deriveAssistantContext(earlyTerrain, speedKph),
                 sampleCountInWindow = filledCount
             )
         }
 
-        // Copy only the bounded window (<= 96 floats) to compute exact window quantiles & chatter
+        // Extract only genuinely VALID samples from the bounded ring buffer (<= 96 entries)
         val n = filledCount
         val gyros = FloatArray(n)
         val shocks = FloatArray(n)
+        var gyroCount = 0
+        var shockCount = 0
         var minTs = Long.MAX_VALUE
         var maxTs = Long.MIN_VALUE
         var highShockCount = 0
@@ -355,40 +413,59 @@ class TerrainClassifier(private val windowCapacity: Int = 96) {
 
         val startIdx = if (filledCount < windowCapacity) 0 else writeIndex
         var prevAboveChatter = false
+        var hasPrevChatter = false
         for (i in 0 until n) {
             val idx = (startIdx + i) % windowCapacity
             val g = gyroRing[idx]
             val s = shockRing[idx]
             val ts = timeRing[idx]
-            gyros[i] = g
-            shocks[i] = s
             if (ts < minTs) minTs = ts
             if (ts > maxTs) maxTs = ts
 
-            if (s >= 0.65f) highShockCount++
-            if (g >= 145f || s >= 1.65f) violentSpikeCount++
-
-            // Washboard signature: rapid oscillations crossing the ~0.50G–0.75G rhythmic band
-            val above = s >= 0.55f
-            if (i > 0 && above != prevAboveChatter) {
-                chatterTransitions++
+            val gOk = !g.isNaN()
+            val sOk = !s.isNaN()
+            if (gOk) gyros[gyroCount++] = g
+            if (sOk) {
+                shocks[shockCount++] = s
+                if (s >= 0.65f) highShockCount++
+                val above = s >= 0.55f
+                if (hasPrevChatter && above != prevAboveChatter) {
+                    chatterTransitions++
+                }
+                prevAboveChatter = above
+                hasPrevChatter = true
             }
-            prevAboveChatter = above
+            if ((gOk && g >= 145f) || (sOk && s >= 1.65f)) {
+                violentSpikeCount++
+            }
         }
 
-        gyros.sort()
-        shocks.sort()
-        val p50Gyro = gyros[((n - 1) * 0.50f).roundToInt()]
-        val p90Gyro = gyros[((n - 1) * 0.90f).roundToInt()]
-        val p90Shock = shocks[((n - 1) * 0.90f).roundToInt()]
-        val maxShock = shocks[n - 1]
+        val p50Gyro = if (gyroCount > 0) {
+            gyros.sort(0, gyroCount)
+            gyros[((gyroCount - 1) * 0.50f).roundToInt()]
+        } else {
+            0f
+        }
+        val p90Gyro = if (gyroCount > 0) {
+            gyros[((gyroCount - 1) * 0.90f).roundToInt()]
+        } else {
+            0f
+        }
+        val p90Shock = if (shockCount > 0) {
+            shocks.sort(0, shockCount)
+            shocks[((shockCount - 1) * 0.90f).roundToInt()]
+        } else {
+            0f
+        }
+        val maxShock = if (shockCount > 0) shocks[shockCount - 1] else 0f
 
         val windowSec = ((maxTs - minTs).coerceAtLeast(500L)) / 1000f
         val chatterRateHz = (chatterTransitions / 2f) / windowSec
-        val violentDensity = violentSpikeCount.toFloat() / n.toFloat()
-        val highShockDensity = highShockCount.toFloat() / n.toFloat()
+        val validAnyCount = maxOf(gyroCount, shockCount, 1)
+        val violentDensity = violentSpikeCount.toFloat() / validAnyCount.toFloat()
+        val highShockDensity = if (shockCount > 0) highShockCount.toFloat() / shockCount.toFloat() else 0f
 
-        val terrain = classifyMetrics(
+        val rawCandidate = classifyMetrics(
             p50Gyro = p50Gyro,
             p90Gyro = p90Gyro,
             p90Shock = p90Shock,
@@ -396,17 +473,53 @@ class TerrainClassifier(private val windowCapacity: Int = 96) {
             chatterRateHz = chatterRateHz,
             highShockDensity = highShockDensity,
             violentDensity = violentDensity,
-            speedKph = speedKph
+            speedKph = speedKph,
+            hasGyro = gyroCount > 0,
+            hasShock = shockCount > 0
         )
 
+        val effectiveTerrain = applyHysteresis(rawCandidate, timestampMs)
+
         return TerrainClassificationSnapshot(
-            terrain = terrain,
-            assistantContext = deriveAssistantContext(terrain, speedKph),
+            terrain = effectiveTerrain,
+            rawCandidateTerrain = rawCandidate,
+            assistantContext = deriveAssistantContext(effectiveTerrain, speedKph),
             windowP90GyroDegS = p90Gyro,
             windowP90ShockG = p90Shock,
             chatterRateHz = chatterRateHz,
-            sampleCountInWindow = n
+            sampleCountInWindow = n,
+            validGyroCountInWindow = gyroCount,
+            validShockCountInWindow = shockCount,
+            isDegradedSensorData = gyroCount == 0 || shockCount == 0
         )
+    }
+
+    private fun applyHysteresis(candidate: TerrainState, timestampMs: Long): TerrainState {
+        if (!hasInitialCommit) {
+            committedTerrain = candidate
+            hasInitialCommit = true
+            pendingCandidate = null
+            return committedTerrain
+        }
+        if (candidate == committedTerrain) {
+            pendingCandidate = null
+            return committedTerrain
+        }
+        if (pendingCandidate != candidate) {
+            pendingCandidate = candidate
+            pendingSinceMs = timestampMs
+            return committedTerrain
+        }
+        val requiredHoldMs = if (candidate.roughnessRank > committedTerrain.roughnessRank) {
+            upshiftHoldMs
+        } else {
+            downshiftHoldMs
+        }
+        if (timestampMs - pendingSinceMs >= requiredHoldMs) {
+            committedTerrain = candidate
+            pendingCandidate = null
+        }
+        return committedTerrain
     }
 
     companion object {
@@ -418,35 +531,38 @@ class TerrainClassifier(private val windowCapacity: Int = 96) {
             chatterRateHz: Float,
             highShockDensity: Float,
             violentDensity: Float,
-            speedKph: Float? = null
+            speedKph: Float? = null,
+            hasGyro: Boolean = true,
+            hasShock: Boolean = true
         ): TerrainState {
-            // 1. Stationary check (bike parked / red light)
-            val motionQuiet = p90Gyro < 10f && p90Shock < 0.14f && maxShock < 0.30f
-            if (motionQuiet && (speedKph == null || speedKph < 3f)) {
+            // 1. Stationary check — only when available axes are genuinely quiet
+            val gyroQuiet = !hasGyro || p90Gyro < 10f
+            val shockQuiet = !hasShock || (p90Shock < 0.14f && maxShock < 0.30f)
+            if ((hasGyro || hasShock) && gyroQuiet && shockQuiet && (speedKph == null || speedKph < 3f)) {
                 return TerrainState.STATIONARY
             }
 
             // 2. Aggressive Single-Track: severe combined gyro + shock + frequent violent bursts
             if (
-                (p90Gyro >= 115f && p90Shock >= 1.25f) ||
-                (p90Shock >= 1.55f && violentDensity >= 0.12f) ||
-                (p90Gyro >= 145f && violentDensity >= 0.15f)
+                (hasGyro && hasShock && p90Gyro >= 115f && p90Shock >= 1.25f) ||
+                (hasShock && p90Shock >= 1.55f && violentDensity >= 0.12f) ||
+                (hasGyro && p90Gyro >= 145f && violentDensity >= 0.15f)
             ) {
                 return TerrainState.AGGRESSIVE_SINGLE_TRACK
             }
 
             // 3. Rough Trail: big rocks/ruts (high p90 shock or gyro, lower rhythmic frequency than washboard)
-            if (p90Shock >= 1.00f || p90Gyro >= 90f || (maxShock >= 1.85f && violentDensity >= 0.05f)) {
+            if ((hasShock && p90Shock >= 1.00f) || (hasGyro && p90Gyro >= 90f) || (hasShock && maxShock >= 1.85f && violentDensity >= 0.05f)) {
                 return TerrainState.ROUGH_TRAIL
             }
 
             // 4. Washboard: rhythmic high-frequency suspension chatter in the 0.60–1.05G band
-            if (chatterRateHz >= 1.8f && p90Shock >= 0.62f && highShockDensity >= 0.25f && p90Gyro < 95f) {
+            if (hasShock && chatterRateHz >= 1.8f && p90Shock >= 0.62f && highShockDensity >= 0.25f && (!hasGyro || p90Gyro < 95f)) {
                 return TerrainState.WASHBOARD
             }
 
             // 5. Gravel Road: steady moderate chatter above highway smoothness
-            if (p90Shock >= 0.42f || p90Gyro >= 42f || p50Gyro >= 28f) {
+            if ((hasShock && p90Shock >= 0.42f) || (hasGyro && (p90Gyro >= 42f || p50Gyro >= 28f))) {
                 return TerrainState.GRAVEL_ROAD
             }
 
@@ -455,15 +571,17 @@ class TerrainClassifier(private val windowCapacity: Int = 96) {
         }
 
         /**
-         * Computes effective **Vibration Damping** when Terrain-Aware Adaptive Damping is active,
-         * blending the user's configured baseline damping with the detected terrain floor/boost.
+         * Computes effective **Vibration Damping** when Terrain-Aware Adaptive Damping is active.
+         * Strictly honors [manualProfileOverride]: when enabled, returns the rider's exact
+         * configured baseline damping without automatic adjustment.
          */
         fun computeEffectiveDamping(
             dampingConfig: VibrationDampingConfig,
-            terrain: TerrainState
+            terrain: TerrainState,
+            manualProfileOverride: Boolean = false
         ): Float {
             val base = dampingConfig.clampedDamping
-            if (!dampingConfig.adaptiveTerrainEnabled) return base
+            if (manualProfileOverride || !dampingConfig.adaptiveTerrainEnabled) return base
             return when (terrain) {
                 TerrainState.STATIONARY -> (base * 0.50f).coerceAtMost(0.45f)
                 TerrainState.HIGHWAY_CRUISE -> base
@@ -477,6 +595,31 @@ class TerrainClassifier(private val windowCapacity: Int = 96) {
                     ).coerceIn(0f, RidingGestureProfile.MAX_VIBRATION_DAMPING)
                 }
             }
+        }
+
+        /**
+         * Matches live terrain & mount location against saved [VehicleRidingProfile] entries
+         * so the motorcycle can automatically suggest or select a matching learned profile when
+         * `autoMatchProfileEnabled && !manualProfileOverride`.
+         */
+        fun matchBestVehicleProfile(
+            terrain: TerrainState,
+            mountLocation: PhoneMountLocation,
+            profiles: List<VehicleRidingProfile>
+        ): VehicleRidingProfile? {
+            if (profiles.isEmpty() || terrain == TerrainState.STATIONARY) return null
+            // Prefer exact terrain + mount match, then exact terrain match
+            val exactBoth = profiles.firstOrNull {
+                it.preferredTerrain == terrain && it.mountLocation == mountLocation
+            }
+            if (exactBoth != null) return exactBoth
+            val exactTerrain = profiles.firstOrNull { it.preferredTerrain == terrain }
+            if (exactTerrain != null) return exactTerrain
+            // Fallback: closest terrain rank within +/-1 on matching mount
+            return profiles
+                .filter { it.preferredTerrain != null && it.mountLocation == mountLocation }
+                .minByOrNull { abs(it.preferredTerrain!!.roughnessRank - terrain.roughnessRank) }
+                ?.takeIf { abs(it.preferredTerrain!!.roughnessRank - terrain.roughnessRank) <= 1 }
         }
 
         /**
@@ -532,6 +675,13 @@ data class OffRoadCalibrationRecommendation(
     val detectedTerrain: TerrainState = TerrainState.HIGHWAY_CRUISE,
     val rmsGyroDegS: Float = 0f,
     val rmsShockG: Float = 0f,
+    val quality: CalibrationQuality = CalibrationQuality.GOOD,
+    val qualityReason: String = "",
+    val validGyroSamples: Int = sampleCount,
+    val validShockSamples: Int = sampleCount,
+    val missingOrStaleSamples: Int = 0,
+    val invalidSamples: Int = 0,
+    val mountLocation: PhoneMountLocation = PhoneMountLocation.OTHER,
     val recommendedDampingConfig: VibrationDampingConfig = VibrationDampingConfig(
         dampingLevel = recommendedDamping,
         helmetMode = true,
@@ -543,20 +693,52 @@ data class OffRoadCalibrationRecommendation(
         shockCutoffG = recommendedShockThresholdG,
         resumeDelaySec = recommendedResumeDelaySec
     )
-)
+) {
+    fun toHistoryEntry(
+        id: String,
+        label: String,
+        timestampMs: Long = System.currentTimeMillis()
+    ): CalibrationHistoryEntry = CalibrationHistoryEntry(
+        id = id,
+        timestampMs = timestampMs,
+        label = label.ifBlank { "${detectedTerrain.label} · ${mountLocation.shortLabel}" },
+        mountLocation = mountLocation,
+        detectedTerrain = detectedTerrain,
+        quality = quality,
+        qualityReason = qualityReason,
+        durationSec = durationSec,
+        sampleCount = sampleCount,
+        validGyroSamples = validGyroSamples,
+        validShockSamples = validShockSamples,
+        rmsGyroDegS = rmsGyroDegS,
+        rmsShockG = rmsShockG,
+        p90GyroDegS = p90GyroDegS,
+        p90ShockG = p90ShockG,
+        maxGyroDegS = maxGyroDegS,
+        maxShockG = maxShockG,
+        recommendedDamping = recommendedDamping,
+        recommendedGyroCutoffDegS = recommendedGyroThresholdDegS,
+        recommendedShockCutoffG = recommendedShockThresholdG,
+        recommendedResumeDelaySec = recommendedResumeDelaySec,
+        summaryText = summaryText
+    )
+}
 
 /**
- * Pure, unit-testable **Streaming O(1) Memory Off-Road Calibration Engine**.
- *
- * Uses [StreamingQuantileStats] (Welford online mean/RMS + fixed 160-bucket streaming histograms)
- * instead of storing raw per-sample arrays, so unlimited Free-Ride sessions consume constant RAM
- * (~2 KB) while still computing accurate percentiles (`p50`, `p90`, `p98`), terrain classification,
- * separated [VibrationDampingConfig], and separated [ViolentMotionProtectionConfig].
+ * Pure, unit-testable **Streaming O(1) Memory Off-Road Calibration Engine** with:
+ * - Constant RAM via [StreamingQuantileStats]
+ * - Explicit 4-state measurement validity (`VALID`, `MISSING`, `STALE`, `INVALID`) per axis so
+ *   missing/stale sensors never dilute calibration into fake "smooth riding"
+ * - Mount-specific harmonic scaling ([PhoneMountLocation.mountHarmonicFactor])
+ * - Explicit [CalibrationQuality] grading (`EXCELLENT`, `GOOD`, `FAIR`, `INSUFFICIENT`)
  */
 class OffRoadRideCalibrator {
 
     private val gyroStats = StreamingQuantileStats(maxTrackedValue = 400f, bucketCount = 160)
     private val shockStats = StreamingQuantileStats(maxTrackedValue = 5.0f, bucketCount = 125)
+    private var totalObservations: Long = 0L
+    private var missingOrStaleCount: Long = 0L
+    private var invalidCount: Long = 0L
     private var firstSampleMs: Long? = null
     private var lastSampleMs: Long = 0L
     private var violentBursts = 0
@@ -565,10 +747,14 @@ class OffRoadRideCalibrator {
     private var violentSamples = 0L
     private var chatterTransitions = 0L
     private var prevAboveChatter = false
+    private var hasPrevChatter = false
 
     fun reset() {
         gyroStats.reset()
         shockStats.reset()
+        totalObservations = 0L
+        missingOrStaleCount = 0L
+        invalidCount = 0L
         firstSampleMs = null
         lastSampleMs = 0L
         violentBursts = 0
@@ -577,41 +763,99 @@ class OffRoadRideCalibrator {
         violentSamples = 0L
         chatterTransitions = 0L
         prevAboveChatter = false
+        hasPrevChatter = false
     }
 
+    /** Compatibility overload assuming both gyro and shock measurements are VALID. */
     fun recordSample(gyroDegPerSec: Float, shockG: Float, timestampMs: Long) {
-        val g = gyroDegPerSec.coerceAtLeast(0f)
-        val s = shockG.coerceAtLeast(0f)
+        recordSample(
+            gyroDegPerSec = gyroDegPerSec,
+            shockG = shockG,
+            timestampMs = timestampMs,
+            gyroStatus = if (gyroDegPerSec.isFinite() && gyroDegPerSec >= 0f) MeasurementStatus.VALID else MeasurementStatus.INVALID,
+            shockStatus = if (shockG.isFinite() && shockG >= 0f) MeasurementStatus.VALID else MeasurementStatus.INVALID
+        )
+    }
+
+    fun recordSample(
+        gyroDegPerSec: Float?,
+        shockG: Float?,
+        timestampMs: Long,
+        gyroStatus: MeasurementStatus,
+        shockStatus: MeasurementStatus
+    ) {
+        totalObservations++
+
+        val validG = if (gyroStatus == MeasurementStatus.VALID && gyroDegPerSec != null && gyroDegPerSec.isFinite() && gyroDegPerSec >= 0f) {
+            gyroDegPerSec
+        } else {
+            null
+        }
+        val validS = if (shockStatus == MeasurementStatus.VALID && shockG != null && shockG.isFinite() && shockG >= 0f) {
+            shockG
+        } else {
+            null
+        }
+
+        if (gyroStatus == MeasurementStatus.INVALID || shockStatus == MeasurementStatus.INVALID) {
+            invalidCount++
+        }
+        if (gyroStatus == MeasurementStatus.MISSING || gyroStatus == MeasurementStatus.STALE ||
+            shockStatus == MeasurementStatus.MISSING || shockStatus == MeasurementStatus.STALE
+        ) {
+            missingOrStaleCount++
+        }
+
+        // Ignore observations where neither sensor axis produced a valid measurement
+        if (validG == null && validS == null) return
+
         if (firstSampleMs == null) firstSampleMs = timestampMs
         lastSampleMs = timestampMs
 
-        gyroStats.add(g)
-        shockStats.add(s)
-
-        if (s >= 0.65f) highShockSamples++
-        if (g >= 145f || s >= 1.65f) violentSamples++
-
-        val above = s >= 0.55f
-        if (gyroStats.count > 1L && above != prevAboveChatter) {
-            chatterTransitions++
+        if (validG != null) {
+            gyroStats.add(validG)
         }
-        prevAboveChatter = above
+        if (validS != null) {
+            shockStats.add(validS)
+            if (validS >= 0.65f) highShockSamples++
+            val above = validS >= 0.55f
+            if (hasPrevChatter && above != prevAboveChatter) {
+                chatterTransitions++
+            }
+            prevAboveChatter = above
+            hasPrevChatter = true
+        }
+
+        if ((validG != null && validG >= 145f) || (validS != null && validS >= 1.65f)) {
+            violentSamples++
+        }
 
         // Count distinct rough-terrain bursts separated by at least 600ms
-        if ((g >= 110f || s >= 1.25f) && (lastBurstMs == Long.MIN_VALUE || timestampMs - lastBurstMs >= 600L)) {
+        val isBurst = (validG != null && validG >= 110f) || (validS != null && validS >= 1.25f)
+        if (isBurst && (lastBurstMs == Long.MIN_VALUE || timestampMs - lastBurstMs >= 600L)) {
             violentBursts++
             lastBurstMs = timestampMs
         }
     }
 
-    fun sampleCount(): Int = gyroStats.count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    fun sampleCount(): Int = maxOf(gyroStats.count, shockStats.count).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
-    fun totalSamplesProcessed(): Long = gyroStats.count
+    fun validGyroCount(): Int = gyroStats.count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
-    fun calculateRecommendation(): OffRoadCalibrationRecommendation {
-        if (gyroStats.count == 0L) {
+    fun validShockCount(): Int = shockStats.count.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+    fun totalSamplesProcessed(): Long = maxOf(gyroStats.count, shockStats.count)
+
+    fun calculateRecommendation(
+        mountLocation: PhoneMountLocation = PhoneMountLocation.OTHER
+    ): OffRoadCalibrationRecommendation {
+        val hasGyro = gyroStats.count > 0L
+        val hasShock = shockStats.count > 0L
+        val validSamples = sampleCount()
+
+        if (!hasGyro && !hasShock) {
             return OffRoadCalibrationRecommendation(
-                terrainLabel = "No IMU data captured",
+                terrainLabel = "No valid IMU data captured",
                 sampleCount = 0,
                 durationSec = 0f,
                 p50GyroDegS = 0f,
@@ -625,27 +869,34 @@ class OffRoadRideCalibrator {
                 recommendedGyroThresholdDegS = 130f,
                 recommendedShockThresholdG = 1.4f,
                 recommendedResumeDelaySec = 2.0f,
-                summaryText = "No motion samples recorded — applied default Motorcycle Off-Road baseline (140% damping).",
-                detectedTerrain = TerrainState.ROUGH_TRAIL
+                summaryText = "Insufficient calibration — no valid gyro or shock readings captured (missing/stale/invalid sensors).",
+                detectedTerrain = TerrainState.ROUGH_TRAIL,
+                quality = CalibrationQuality.INSUFFICIENT,
+                qualityReason = "No valid sensor samples captured (missing/stale/invalid).",
+                validGyroSamples = 0,
+                validShockSamples = 0,
+                missingOrStaleSamples = missingOrStaleCount.toInt(),
+                invalidSamples = invalidCount.toInt(),
+                mountLocation = mountLocation
             )
         }
 
-        val p50Gyro = gyroStats.percentile(0.50f)
-        val p90Gyro = gyroStats.percentile(0.90f)
-        val p98Gyro = gyroStats.percentile(0.98f)
-        val maxGyro = gyroStats.max
-        val rmsGyro = gyroStats.rms
+        val p50Gyro = if (hasGyro) gyroStats.percentile(0.50f) else 0f
+        val p90Gyro = if (hasGyro) gyroStats.percentile(0.90f) else 0f
+        val p98Gyro = if (hasGyro) gyroStats.percentile(0.98f) else 0f
+        val maxGyro = if (hasGyro) gyroStats.max else 0f
+        val rmsGyro = if (hasGyro) gyroStats.rms else 0f
 
-        val p50Shock = shockStats.percentile(0.50f)
-        val p90Shock = shockStats.percentile(0.90f)
-        val p98Shock = shockStats.percentile(0.98f)
-        val maxShock = shockStats.max
-        val rmsShock = shockStats.rms
+        val p50Shock = if (hasShock) shockStats.percentile(0.50f) else 0f
+        val p90Shock = if (hasShock) shockStats.percentile(0.90f) else 0f
+        val p98Shock = if (hasShock) shockStats.percentile(0.98f) else 0f
+        val maxShock = if (hasShock) shockStats.max else 0f
+        val rmsShock = if (hasShock) shockStats.rms else 0f
 
         val durationSec = (((lastSampleMs - (firstSampleMs ?: lastSampleMs)).coerceAtLeast(1000L)) / 1000f)
-        val chatterRateHz = (chatterTransitions / 2f) / durationSec
-        val highShockDensity = highShockSamples.toFloat() / gyroStats.count.toFloat()
-        val violentDensity = violentSamples.toFloat() / gyroStats.count.toFloat()
+        val chatterRateHz = if (hasShock) (chatterTransitions / 2f) / durationSec else 0f
+        val highShockDensity = if (hasShock) highShockSamples.toFloat() / shockStats.count.toFloat() else 0f
+        val violentDensity = violentSamples.toFloat() / maxOf(gyroStats.count, shockStats.count, 1L).toFloat()
 
         val detectedTerrain = TerrainClassifier.classifyMetrics(
             p50Gyro = p50Gyro,
@@ -654,37 +905,46 @@ class OffRoadRideCalibrator {
             maxShock = maxShock,
             chatterRateHz = chatterRateHz,
             highShockDensity = highShockDensity,
-            violentDensity = violentDensity
+            violentDensity = violentDensity,
+            hasGyro = hasGyro,
+            hasShock = hasShock
         )
 
-        // Normalized roughness score across sustained (p90) + violent peaks (p98)
-        val gyroScore = (p90Gyro / 95f) * 0.65f + (p98Gyro / 180f) * 0.35f
-        val shockScore = (p90Shock / 0.95f) * 0.65f + (p98Shock / 2.0f) * 0.35f
-        val combinedRoughness = maxOf(gyroScore, shockScore)
+        // Normalized roughness score using ONLY available valid sensor axes + mount-specific harmonic bias
+        val gyroScore = if (hasGyro) (p90Gyro / 95f) * 0.65f + (p98Gyro / 180f) * 0.35f else 0f
+        val shockScore = if (hasShock) (p90Shock / 0.95f) * 0.65f + (p98Shock / 2.0f) * 0.35f else 0f
+        val combinedRoughness = maxOf(gyroScore, shockScore) * mountLocation.mountHarmonicFactor
 
         // Map combined roughness cleanly onto 0.0..2.0 damping scale (rounded to nearest 0.05)
         val rawDamping = when {
             combinedRoughness <= 0.20f -> 0.25f
-            combinedRoughness <= 0.55f -> 0.40f + (combinedRoughness - 0.20f) * 1.0f // 40%..75% Street
-            combinedRoughness <= 0.95f -> 0.75f + (combinedRoughness - 0.55f) * 1.15f // 75%..120% Rough V-Twin
-            combinedRoughness <= 1.45f -> 1.20f + (combinedRoughness - 0.95f) * 0.95f // 120%..168% Off-Road
-            else -> 1.68f + ((combinedRoughness - 1.45f) * 0.55f).coerceAtMost(0.32f) // 168%..200% Extreme Off-Road
+            combinedRoughness <= 0.55f -> 0.40f + (combinedRoughness - 0.20f) * 1.0f
+            combinedRoughness <= 0.95f -> 0.75f + (combinedRoughness - 0.55f) * 1.15f
+            combinedRoughness <= 1.45f -> 1.20f + (combinedRoughness - 0.95f) * 0.95f
+            else -> 1.68f + ((combinedRoughness - 1.45f) * 0.55f).coerceAtMost(0.32f)
         }
         val recDamping = ((rawDamping.coerceIn(0.20f, RidingGestureProfile.MAX_VIBRATION_DAMPING) * 20f).roundToInt() / 20f)
 
-        // Violent gyro cutoff: sit safely above normal cruising chatter (p90) so normal rides keep
-        // working, while violent off-road hits (> ~p95/p98) trigger instant auto-cancel!
-        val rawGyroCutoff = maxOf(p90Gyro * 1.45f, minOf(p98Gyro * 0.92f, 220f)).coerceIn(85f, 260f)
-        val recGyroCutoff = ((rawGyroCutoff / 5f).roundToInt() * 5f).coerceIn(
-            RidingGestureProfile.MIN_VIOLENT_GYRO_DEG_S,
-            RidingGestureProfile.MAX_VIOLENT_GYRO_DEG_S
-        )
+        // Violent cutoffs: if an axis was missing, keep sensible terrain baseline instead of dropping to min
+        val recGyroCutoff = if (hasGyro) {
+            val rawGyroCutoff = maxOf(p90Gyro * 1.45f, minOf(p98Gyro * 0.92f, 220f)).coerceIn(85f, 260f)
+            ((rawGyroCutoff / 5f).roundToInt() * 5f).coerceIn(
+                RidingGestureProfile.MIN_VIOLENT_GYRO_DEG_S,
+                RidingGestureProfile.MAX_VIOLENT_GYRO_DEG_S
+            )
+        } else {
+            RidingGestureProfile.DEFAULT_VIOLENT_GYRO_DEG_S
+        }
 
-        val rawShockCutoff = maxOf(p90Shock * 1.40f, minOf(p98Shock * 0.92f, 2.4f)).coerceIn(0.9f, 2.8f)
-        val recShockCutoff = ((rawShockCutoff * 10f).roundToInt() / 10f).coerceIn(
-            RidingGestureProfile.MIN_VIOLENT_SHOCK_G,
-            RidingGestureProfile.MAX_VIOLENT_SHOCK_G
-        )
+        val recShockCutoff = if (hasShock) {
+            val rawShockCutoff = maxOf(p90Shock * 1.40f, minOf(p98Shock * 0.92f, 2.4f)).coerceIn(0.9f, 2.8f)
+            ((rawShockCutoff * 10f).roundToInt() / 10f).coerceIn(
+                RidingGestureProfile.MIN_VIOLENT_SHOCK_G,
+                RidingGestureProfile.MAX_VIOLENT_SHOCK_G
+            )
+        } else {
+            RidingGestureProfile.DEFAULT_VIOLENT_SHOCK_G
+        }
 
         val burstsPer10s = (violentBursts / durationSec) * 10f
         val recResumeSec = when {
@@ -692,6 +952,23 @@ class OffRoadRideCalibrator {
             burstsPer10s >= 2.0f || recDamping >= 1.15f -> 2.0f
             recDamping >= 0.75f -> 1.5f
             else -> 1.0f
+        }
+
+        // Calibration Quality Indicator
+        val dualSensor = hasGyro && hasShock && gyroStats.count >= 15L && shockStats.count >= 15L
+        val badRatio = if (totalObservations > 0L) invalidCount.toFloat() / totalObservations.toFloat() else 0f
+        val (quality, qualityReason) = when {
+            validSamples < 20 || durationSec < 4.5f -> CalibrationQuality.INSUFFICIENT to
+                "Too few samples ($validSamples over ${durationSec.roundToInt()}s — ride at least 15s for reliable results)"
+            !dualSensor -> CalibrationQuality.FAIR to
+                if (!hasGyro) "Single-sensor calibration (Gyroscope missing — shock-only)"
+                else "Single-sensor calibration (Accelerometer missing — gyro-only)"
+            badRatio >= 0.25f -> CalibrationQuality.FAIR to
+                "High invalid/corrupt sample rate (${(badRatio * 100f).roundToInt()}%)"
+            durationSec >= 20f && validSamples >= 180 -> CalibrationQuality.EXCELLENT to
+                "Dual-sensor (${gyroStats.count} gyro / ${shockStats.count} shock) · ${mountLocation.shortLabel}"
+            else -> CalibrationQuality.GOOD to
+                "Dual-sensor (${durationSec.roundToInt()}s) · ${mountLocation.shortLabel}"
         }
 
         val terrainLabel = when {
@@ -705,8 +982,10 @@ class OffRoadRideCalibrator {
         val dampingPct = (recDamping * 100f).roundToInt()
         val summary = String.format(
             java.util.Locale.US,
-            "%s (%.0fs · RMS %.0f°/s / %.2fG · peaks %.0f°/s / %.1fG) → Damping %d%% | Protection >%.0f°/s or %.1fG (resume %.1fs)",
+            "[%s] %s · %s (%.0fs · RMS %.0f°/s / %.2fG · peaks %.0f°/s / %.1fG) → Damping %d%% | Protection >%.0f°/s or %.1fG (resume %.1fs)",
+            quality.label,
             terrainLabel,
+            mountLocation.shortLabel,
             durationSec,
             rmsGyro,
             rmsShock,
@@ -720,7 +999,7 @@ class OffRoadRideCalibrator {
 
         return OffRoadCalibrationRecommendation(
             terrainLabel = terrainLabel,
-            sampleCount = sampleCount(),
+            sampleCount = validSamples,
             durationSec = durationSec,
             p50GyroDegS = p50Gyro,
             p90GyroDegS = p90Gyro,
@@ -737,6 +1016,13 @@ class OffRoadRideCalibrator {
             detectedTerrain = detectedTerrain,
             rmsGyroDegS = rmsGyro,
             rmsShockG = rmsShock,
+            quality = quality,
+            qualityReason = qualityReason,
+            validGyroSamples = validGyroCount(),
+            validShockSamples = validShockCount(),
+            missingOrStaleSamples = missingOrStaleCount.toInt(),
+            invalidSamples = invalidCount.toInt(),
+            mountLocation = mountLocation,
             recommendedDampingConfig = VibrationDampingConfig(
                 dampingLevel = recDamping,
                 helmetMode = true,

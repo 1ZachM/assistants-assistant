@@ -651,6 +651,7 @@ class AppPreferences internal constructor(
         gestureViolentResumeDelaySec = profile.violentProtection.clampedResumeDelaySec
         motionTelemetrySource = profile.telemetrySource
         contextSensitiveAssistantEnabled = profile.contextSensitiveAssistantEnabled
+        activeMountLocation = profile.mountLocation
         if (profile.lastCalibratedSummary.isNotBlank()) {
             gestureLastOffRoadCalibrationSummary = profile.lastCalibratedSummary
         }
@@ -661,6 +662,7 @@ class AppPreferences internal constructor(
         id: String,
         name: String,
         mountLocation: com.assistant.gemini.gesture.PhoneMountLocation,
+        preferredTerrain: com.assistant.gemini.gesture.TerrainState? = null,
         nowMs: Long = System.currentTimeMillis()
     ): com.assistant.gemini.gesture.VehicleRidingProfile {
         val composite = currentRidingGestureProfile()
@@ -672,9 +674,114 @@ class AppPreferences internal constructor(
             violentProtection = composite.violentProtection,
             telemetrySource = composite.telemetrySource,
             contextSensitiveAssistantEnabled = composite.contextSensitiveAssistantEnabled,
+            preferredTerrain = preferredTerrain,
             lastCalibratedSummary = gestureLastOffRoadCalibrationSummary,
             updatedAtMs = nowMs
         )
+    }
+
+    var activeMountLocation: com.assistant.gemini.gesture.PhoneMountLocation
+        get() {
+            val raw = prefs.getString(
+                KEY_ACTIVE_MOUNT_LOCATION,
+                com.assistant.gemini.gesture.PhoneMountLocation.HANDLEBAR.name
+            )
+            return runCatching {
+                com.assistant.gemini.gesture.PhoneMountLocation.valueOf(raw ?: "")
+            }.getOrDefault(com.assistant.gemini.gesture.PhoneMountLocation.HANDLEBAR)
+        }
+        set(value) = prefs.edit().putString(KEY_ACTIVE_MOUNT_LOCATION, value.name).apply()
+
+    var manualProfileOverride: Boolean
+        get() = prefs.getBoolean(KEY_MANUAL_PROFILE_OVERRIDE, false)
+        set(value) = prefs.edit().putBoolean(KEY_MANUAL_PROFILE_OVERRIDE, value).apply()
+
+    var autoMatchProfileEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_MATCH_PROFILE, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_MATCH_PROFILE, value).apply()
+
+    var telemetryAuthToken: String
+        get() = prefs.getString(KEY_TELEMETRY_AUTH_TOKEN, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_TELEMETRY_AUTH_TOKEN, value.trim()).apply()
+
+    var telemetryAllowedSources: Set<String>
+        get() {
+            val raw = prefs.getString(KEY_TELEMETRY_ALLOWED_SOURCES, "") ?: ""
+            return raw.split(",", "\n", ";")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        }
+        set(value) {
+            val joined = value.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(", ")
+            prefs.edit().putString(KEY_TELEMETRY_ALLOWED_SOURCES, joined).apply()
+        }
+
+    var telemetryAllowedSourcesRaw: String
+        get() = prefs.getString(KEY_TELEMETRY_ALLOWED_SOURCES, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_TELEMETRY_ALLOWED_SOURCES, value.trim()).apply()
+
+    var calibrationHistoryJson: String
+        get() = prefs.getString(KEY_CALIBRATION_HISTORY_JSON, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CALIBRATION_HISTORY_JSON, value).apply()
+
+    fun getCalibrationHistory(): List<com.assistant.gemini.gesture.CalibrationHistoryEntry> {
+        val raw = calibrationHistoryJson
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<com.assistant.gemini.gesture.CalibrationHistoryEntry>>(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    fun appendCalibrationHistory(
+        entry: com.assistant.gemini.gesture.CalibrationHistoryEntry,
+        maxEntries: Int = 30
+    ): List<com.assistant.gemini.gesture.CalibrationHistoryEntry> {
+        val updated = (listOf(entry) + getCalibrationHistory().filterNot { it.id == entry.id })
+            .take(maxEntries.coerceAtLeast(1))
+        calibrationHistoryJson = json.encodeToString(updated)
+        return updated
+    }
+
+    fun deleteCalibrationHistoryEntry(entryId: String): List<com.assistant.gemini.gesture.CalibrationHistoryEntry> {
+        val updated = getCalibrationHistory().filterNot { it.id == entryId }
+        calibrationHistoryJson = json.encodeToString(updated)
+        return updated
+    }
+
+    // --- Crash / Violent-Shock SOS Configuration ---
+
+    var crashSosConfigJson: String
+        get() = prefs.getString(KEY_CRASH_SOS_CONFIG_JSON, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CRASH_SOS_CONFIG_JSON, value).apply()
+
+    fun currentCrashSosConfig(): com.assistant.gemini.sos.CrashSosConfig {
+        val raw = crashSosConfigJson
+        if (raw.isBlank()) return com.assistant.gemini.sos.CrashSosConfig()
+        return runCatching {
+            json.decodeFromString<com.assistant.gemini.sos.CrashSosConfig>(raw)
+        }.getOrDefault(com.assistant.gemini.sos.CrashSosConfig())
+    }
+
+    fun saveCrashSosConfig(config: com.assistant.gemini.sos.CrashSosConfig) {
+        crashSosConfigJson = json.encodeToString(config)
+    }
+
+    var crashSosEnabled: Boolean
+        get() = currentCrashSosConfig().enabled
+        set(value) = saveCrashSosConfig(currentCrashSosConfig().copy(enabled = value))
+
+    // --- Re-arrangeable Settings Section Order ---
+
+    var settingsSectionOrderCsv: String
+        get() = prefs.getString(KEY_SETTINGS_SECTION_ORDER, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_SETTINGS_SECTION_ORDER, value.trim()).apply()
+
+    fun getSettingsSectionOrderIds(): List<String> =
+        settingsSectionOrderCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
+    fun saveSettingsSectionOrderIds(ids: List<String>) {
+        settingsSectionOrderCsv = ids.joinToString(",")
     }
 
     fun currentRidingGestureProfile(): com.assistant.gemini.gesture.RidingGestureProfile =
@@ -692,7 +799,10 @@ class AppPreferences internal constructor(
                 resumeDelaySec = gestureViolentResumeDelaySec
             ),
             telemetrySource = motionTelemetrySource,
-            contextSensitiveAssistantEnabled = contextSensitiveAssistantEnabled
+            contextSensitiveAssistantEnabled = contextSensitiveAssistantEnabled,
+            manualProfileOverride = manualProfileOverride,
+            autoMatchProfileEnabled = autoMatchProfileEnabled,
+            mountLocation = activeMountLocation
         )
 
     // --- Low-Battery Auto-Shutoff (Battery Guard) ---
@@ -1293,6 +1403,14 @@ class AppPreferences internal constructor(
         private const val KEY_MOTION_TELEMETRY_SOURCE = "motion_telemetry_source"
         private const val KEY_ACTIVE_VEHICLE_PROFILE_ID = "active_vehicle_profile_id"
         private const val KEY_VEHICLE_PROFILES_JSON = "vehicle_profiles_json"
+        private const val KEY_ACTIVE_MOUNT_LOCATION = "active_mount_location"
+        private const val KEY_MANUAL_PROFILE_OVERRIDE = "manual_profile_override"
+        private const val KEY_AUTO_MATCH_PROFILE = "auto_match_profile_enabled"
+        private const val KEY_TELEMETRY_AUTH_TOKEN = "telemetry_auth_token"
+        private const val KEY_TELEMETRY_ALLOWED_SOURCES = "telemetry_allowed_sources"
+        private const val KEY_CALIBRATION_HISTORY_JSON = "calibration_history_json"
+        private const val KEY_CRASH_SOS_CONFIG_JSON = "crash_sos_config_json"
+        private const val KEY_SETTINGS_SECTION_ORDER = "settings_section_order"
         const val DEFAULT_VIBRATION_DAMPING = 0.0f
         val VIOLENT_RESUME_PRESETS_SEC = listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 5.0f)
         private const val KEY_BATTERY_GUARD_ENABLED = "battery_guard_enabled"
@@ -1330,7 +1448,8 @@ class AppPreferences internal constructor(
             KEY_HUGGINGFACE_TOKEN,
             KEY_TELEGRAM_API_ID,
             KEY_TELEGRAM_API_HASH,
-            KEY_WEBDAV_PASSWORD
+            KEY_WEBDAV_PASSWORD,
+            KEY_TELEMETRY_AUTH_TOKEN
         )
 
         val DEVICE_LOCAL_TRANSIENT_KEYS: Set<String> = setOf(

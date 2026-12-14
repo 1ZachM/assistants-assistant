@@ -74,6 +74,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -967,7 +968,10 @@ private fun SettingsTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
-    val sectionOffsets = remember { mutableMapOf<SettingsScrollSection, Int>() }
+    val innerOffsets = remember { mutableMapOf<SettingsScrollSection, Int>() }
+    val sectionIdOffsets = remember { mutableMapOf<SettingsSectionId, Int>() }
+    val expandedSections = remember { mutableStateMapOf<SettingsSectionId, Boolean>() }
+    val sectionContent = remember { mutableMapOf<SettingsSectionId, @Composable () -> Unit>() }
     val settingsRevision by app.settingsRevision.collectAsState()
     val tdError by app.tdLibManager.lastError.collectAsState()
     val wakeStatus by WakeWordForegroundService.lastStatus.collectAsState()
@@ -991,8 +995,20 @@ private fun SettingsTab(
 
     LaunchedEffect(scrollTarget) {
         if (scrollTarget != SettingsScrollSection.NONE) {
-            kotlinx.coroutines.delay(120L)
-            sectionOffsets[scrollTarget]?.let { y ->
+            val targetId = when (scrollTarget) {
+                SettingsScrollSection.TRIGGERS -> SettingsSectionId.TRIGGERS_WAKE
+                SettingsScrollSection.GESTURES_BUBBLES -> SettingsSectionId.GESTURES_RIDING
+                SettingsScrollSection.AI_PROVIDER -> SettingsSectionId.AI_PROVIDER
+                SettingsScrollSection.PORTER -> SettingsSectionId.PORTER
+                SettingsScrollSection.TASKER -> SettingsSectionId.TASKER
+                SettingsScrollSection.TELEGRAM -> SettingsSectionId.TELEGRAM
+                SettingsScrollSection.OSMAND -> SettingsSectionId.OSMAND
+                SettingsScrollSection.DIAGNOSTICS -> SettingsSectionId.DIAGNOSTICS
+                else -> null
+            }
+            if (targetId != null) expandedSections[targetId] = true
+            kotlinx.coroutines.delay(350L)
+            targetId?.let { sectionIdOffsets[it] }?.let { y ->
                 scrollState.animateScrollTo((y - 16).coerceAtLeast(0))
             }
             onConsumedScrollTarget()
@@ -1083,15 +1099,18 @@ private fun SettingsTab(
             }
         }
 
+        sectionContent[SettingsSectionId.APPEARANCE] = {
         // Appearance: Theme Mode, OLED Black & Custom Accent Color Picker
         androidx.compose.runtime.key(settingsRevision) {
             AppearanceAndThemeCard(app = app)
         }
 
+        }
+        sectionContent[SettingsSectionId.TRIGGERS_WAKE] = {
         // 2. Default Digital Assistant, Google DSP & Triggers (Button & Voice)
         Card(
             modifier = Modifier.onGloballyPositioned {
-                sectionOffsets[SettingsScrollSection.TRIGGERS] = it.positionInParent().y.toInt()
+                innerOffsets[SettingsScrollSection.TRIGGERS] = it.positionInParent().y.toInt()
             },
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
@@ -1323,10 +1342,12 @@ private fun SettingsTab(
             }
         }
 
+        }
+        sectionContent[SettingsSectionId.GESTURES_RIDING] = {
         // 2B. Front-Camera Gestures (Head Nod/Shake, Nose Touch, 1-5 Fingers) & Movable Floating Bubbles
         Box(
             modifier = Modifier.onGloballyPositioned {
-                sectionOffsets[SettingsScrollSection.GESTURES_BUBBLES] = it.positionInParent().y.toInt()
+                innerOffsets[SettingsScrollSection.GESTURES_BUBBLES] = it.positionInParent().y.toInt()
             }
         ) {
             androidx.compose.runtime.key(settingsRevision) {
@@ -1340,15 +1361,19 @@ private fun SettingsTab(
             }
         }
 
+        }
+        sectionContent[SettingsSectionId.BATTERY_GUARD] = {
         // 2C. Low-Battery Auto-Shutoff (Battery Guard)
         androidx.compose.runtime.key(settingsRevision) {
             BatteryGuardCard(app = app)
         }
 
+        }
+        sectionContent[SettingsSectionId.AI_PROVIDER] = {
         // 3. AI Provider Card (Gemini, ChatGPT, Grok, Claude, OpenRouter, DeepSeek, Perplexity, Mistral, Custom/Ollama, Gemini Nano, Offline)
         Card(
             modifier = Modifier.onGloballyPositioned {
-                sectionOffsets[SettingsScrollSection.AI_PROVIDER] = it.positionInParent().y.toInt()
+                innerOffsets[SettingsScrollSection.AI_PROVIDER] = it.positionInParent().y.toInt()
             },
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
@@ -1396,6 +1421,8 @@ private fun SettingsTab(
             }
         }
 
+        }
+        sectionContent[SettingsSectionId.MEMORY_DRIVE] = {
         // 3B. Onboard AI Learning & Memory Database + Everyday Google Drive Sync (Separate from Settings Backup)
         androidx.compose.runtime.key(settingsRevision) {
             AiLearningMemoryAndDriveCard(
@@ -1404,6 +1431,8 @@ private fun SettingsTab(
             )
         }
 
+        }
+        sectionContent[SettingsSectionId.KNOWLEDGE_BASE] = {
         // 3B2. Controlled AI Capabilities & Knowledge/ Subfolder (Local + Sync Folder + Memory DB Injection)
         androidx.compose.runtime.key(settingsRevision) {
             ControlledKnowledgeBaseCard(
@@ -1412,16 +1441,20 @@ private fun SettingsTab(
             )
         }
 
+        }
+        sectionContent[SettingsSectionId.SETTINGS_BACKUP] = {
         // 3C. Settings & App Configuration Backup / Restore (Local, Drive, Nextcloud, MEGA)
         SettingsBackupAndRestoreCard(
             app = app,
             onOpenHelpTopic = onOpenHelpTopic
         )
 
+        }
+        sectionContent[SettingsSectionId.PORTER] = {
         // 4. Porter (ADB / Shizuku Privileged Control)
         Card(
             modifier = Modifier.onGloballyPositioned {
-                sectionOffsets[SettingsScrollSection.PORTER] = it.positionInParent().y.toInt()
+                innerOffsets[SettingsScrollSection.PORTER] = it.positionInParent().y.toInt()
             },
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
@@ -1538,10 +1571,12 @@ private fun SettingsTab(
             }
         }
 
+        }
+        sectionContent[SettingsSectionId.TASKER] = {
         // 5. Tasker Integration Card
         Card(
             modifier = Modifier.onGloballyPositioned {
-                sectionOffsets[SettingsScrollSection.TASKER] = it.positionInParent().y.toInt()
+                innerOffsets[SettingsScrollSection.TASKER] = it.positionInParent().y.toInt()
             },
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
@@ -1711,10 +1746,12 @@ private fun SettingsTab(
             }
         }
 
+        }
+        sectionContent[SettingsSectionId.TELEGRAM] = {
         // 6. Telegram & Accessibility Configuration (Moved from removed Telegram bottom tab)
         Card(
             modifier = Modifier.onGloballyPositioned {
-                sectionOffsets[SettingsScrollSection.TELEGRAM] = it.positionInParent().y.toInt()
+                innerOffsets[SettingsScrollSection.TELEGRAM] = it.positionInParent().y.toInt()
             },
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
@@ -1939,10 +1976,12 @@ private fun SettingsTab(
             }
         }
 
+        }
+        sectionContent[SettingsSectionId.OSMAND] = {
         // 7. OsmAnd Settings
         Card(
             modifier = Modifier.onGloballyPositioned {
-                sectionOffsets[SettingsScrollSection.OSMAND] = it.positionInParent().y.toInt()
+                innerOffsets[SettingsScrollSection.OSMAND] = it.positionInParent().y.toInt()
             },
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
@@ -2445,6 +2484,8 @@ private fun SettingsTab(
             )
         }
 
+        }
+        sectionContent[SettingsSectionId.VOICE_TTS] = {
         // 8. Voice, TTS & Conversation Timing Preferences
         val availableVoices by app.ttsManager.availableVoices.collectAsState()
         var ttsRate by remember(settingsRevision) { mutableFloatStateOf(app.preferences.ttsSpeechRate) }
@@ -2712,6 +2753,8 @@ private fun SettingsTab(
             }
         }
 
+        }
+        sectionContent[SettingsSectionId.WEAR_COMPANION] = {
         // 8b. Pixel Watch 3 / Wear OS Zero-Sideload Bridge
         androidx.compose.runtime.key(settingsRevision) {
             WearCompanionCard(
@@ -2720,12 +2763,14 @@ private fun SettingsTab(
             )
         }
 
+        }
+        sectionContent[SettingsSectionId.DIAGNOSTICS] = {
         // 9. Built-In Error Log & Bug Report System
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .onGloballyPositioned {
-                    sectionOffsets[SettingsScrollSection.DIAGNOSTICS] = it.positionInParent().y.toInt()
+                    innerOffsets[SettingsScrollSection.DIAGNOSTICS] = it.positionInParent().y.toInt()
                 }
         ) {
             DiagnosticsAndBugReportCard(
@@ -2737,6 +2782,8 @@ private fun SettingsTab(
             )
         }
 
+        }
+        sectionContent[SettingsSectionId.UPDATES] = {
         // 10. App Updates via GitHub Releases
         var githubRepo by remember(settingsRevision) { mutableStateOf(app.preferences.githubRepo) }
         var isCheckingUpdate by remember { mutableStateOf(false) }
@@ -2903,6 +2950,8 @@ private fun SettingsTab(
             }
         }
 
+        }
+        sectionContent[SettingsSectionId.HELP_ABOUT] = {
         // 11. About, Limitations & Battery Warnings Card
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2926,6 +2975,61 @@ private fun SettingsTab(
                         Text("Search Help")
                     }
                 }
+            }
+        }
+
+        }
+        // ---- Re-arrangeable collapsible sections ----
+        run {
+            var sectionOrder by remember(settingsRevision) { mutableStateOf(SettingsSectionOrderHelper.normalize(app.preferences.getSettingsSectionOrderIds())) }
+            var reorderMode by remember { mutableStateOf(false) }
+            var sosHeaderEnabled by remember(settingsRevision) { mutableStateOf(app.preferences.crashSosEnabled) }
+            sectionContent[SettingsSectionId.CRASH_SOS] = {
+                CrashSosCard(app = app, onSosEnabledChanged = { sosHeaderEnabled = it })
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Settings sections", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!reorderMode) {
+                        val anyOpen = expandedSections.values.any { it }
+                        TextButton(onClick = {
+                            SettingsSectionId.entries.forEach { expandedSections[it] = !anyOpen }
+                        }) { Text(if (anyOpen) "Collapse all" else "Expand all") }
+                    }
+                    OutlinedButton(onClick = { reorderMode = !reorderMode }) {
+                        Text(if (reorderMode) "Done" else "Reorder")
+                    }
+                }
+            }
+            sectionOrder.forEachIndexed { index, id ->
+                val body = sectionContent[id] ?: return@forEachIndexed
+                val isSos = id == SettingsSectionId.CRASH_SOS
+                CollapsibleSettingsSection(
+                    title = id.defaultTitle,
+                    expanded = expandedSections[id] == true,
+                    onToggleExpand = { expandedSections[id] = expandedSections[id] != true },
+                    modifier = Modifier.onGloballyPositioned { sectionIdOffsets[id] = it.positionInParent().y.toInt() },
+                    toggleChecked = if (isSos) sosHeaderEnabled else null,
+                    onToggleCheckedChange = if (isSos) { v ->
+                        app.preferences.crashSosEnabled = v
+                        sosHeaderEnabled = v
+                    } else null,
+                    reorderMode = reorderMode,
+                    canMoveUp = index > 0,
+                    canMoveDown = index < sectionOrder.lastIndex,
+                    onMoveUp = {
+                        sectionOrder = SettingsSectionOrderHelper.moveUp(sectionOrder, id)
+                        app.preferences.saveSettingsSectionOrderIds(sectionOrder.map { it.name })
+                    },
+                    onMoveDown = {
+                        sectionOrder = SettingsSectionOrderHelper.moveDown(sectionOrder, id)
+                        app.preferences.saveSettingsSectionOrderIds(sectionOrder.map { it.name })
+                    }
+                ) { body() }
             }
         }
 

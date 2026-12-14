@@ -75,7 +75,11 @@ data class HandGestureUiState(
     val assistantContext: RideAssistantContext = RideAssistantContext.STATIONARY,
     val effectiveDamping: Float = 0f,
     val telemetrySourceLabel: String = "Phone IMU",
-    val liveSpeedKph: Float? = null
+    val liveSpeedKph: Float? = null,
+    val gyroStatus: MeasurementStatus = MeasurementStatus.MISSING,
+    val shockStatus: MeasurementStatus = MeasurementStatus.MISSING,
+    val autoMatchedProfileName: String = "",
+    val sosStatusText: String = ""
 )
 
 /**
@@ -86,9 +90,11 @@ data class HandGestureUiState(
  * - **1–5 Fingers Held Up** → Configurable commands or numbered answers (MediaPipe Hand Landmarker)
  * - **Wave & Directional Swipes** → Optical-flow hand motion control
  * - **Separated Vibration Damping & Terrain-Aware Adaptive Damping** → Filters ordinary road/trail
- *   chatter while gesture recognition stays active.
+ *   chatter while gesture recognition stays active (honoring Manual Profile Override).
  * - **Separated Violent-Motion Protection (Phone IMU or Vehicle Computer)** → Instantly cancels &
  *   pauses gestures during violent jolts and auto-resumes after the configured calm interval.
+ * - **Motorcycle Crash / Violent-Shock SOS Adaptation** → Detects severe impact(s) followed by
+ *   complete stillness and launches [com.assistant.gemini.sos.SosAlertActivity].
  *
  * Respects user-selected [GesturePowerMode]: Fast Charging Only, Slow + Fast Charging, or No Charging Needed.
  */
@@ -106,53 +112,121 @@ class HandGestureCameraService : Service() {
 
     private var sensorManager: SensorManager? = null
     private var imuRegistered = false
-    @Volatile private var latestGyroDegS: Float = 0f
-    @Volatile private var latestShockG: Float = 0f
+    @Volatile private var hasGyroHardware = false
+    @Volatile private var hasShockHardware = false
+    @Volatile private var lastGyroEventMs = 0L
+    @Volatile private var lastShockEventMs = 0L
+    @Volatile private var latestGyroDegS: Float? = null
+    @Volatile private var latestShockG: Float? = null
     @Volatile private var latestTerrainSnapshot: TerrainClassificationSnapshot = TerrainClassificationSnapshot()
+    @Volatile private var lastAutoMatchedProfileId: String = ""
     @Volatile private var lastImuUiUpdateMs: Long = 0L
+
+    private fun currentPhoneGyroStatus(now: Long): MeasurementStatus = when {
+        !hasGyroHardware -> MeasurementStatus.MISSING
+        lastGyroEventMs == 0L -> MeasurementStatus.MISSING
+        now - lastGyroEventMs > 2_500L -> MeasurementStatus.STALE
+        latestGyroDegS == null || !latestGyroDegS!!.isFinite() || latestGyroDegS!! < 0f -> MeasurementStatus.INVALID
+        else -> MeasurementStatus.VALID
+    }
+
+    private fun currentPhoneShockStatus(now: Long): MeasurementStatus = when {
+        !hasShockHardware -> MeasurementStatus.MISSING
+        lastShockEventMs == 0L -> MeasurementStatus.MISSING
+        now - lastShockEventMs > 2_500L -> MeasurementStatus.STALE
+        latestShockG == null || !latestShockG!!.isFinite() || latestShockG!! < 0f -> MeasurementStatus.INVALID
+        else -> MeasurementStatus.VALID
+    }
 
     private val imuListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
             val now = System.currentTimeMillis()
             when (event.sensor.type) {
                 Sensor.TYPE_GYROSCOPE -> {
-                    latestGyroDegS = rideMotionGuard.gyroRadPerSecToDegPerSec(
+                    val v = rideMotionGuard.gyroRadPerSecToDegPerSec(
                         event.values[0], event.values[1], event.values[2]
                     )
+                    latestGyroDegS = v
+                    if (v.isFinite() && v >= 0f) lastGyroEventMs = now
                 }
 
                 Sensor.TYPE_LINEAR_ACCELERATION -> {
-                    latestShockG = rideMotionGuard.linearAccelMps2ToG(
+                    val v = rideMotionGuard.linearAccelMps2ToG(
                         event.values[0], event.values[1], event.values[2]
                     )
+                    latestShockG = v
+                    if (v.isFinite() && v >= 0f) lastShockEventMs = now
                 }
 
                 Sensor.TYPE_ACCELEROMETER -> {
-                    latestShockG = rideMotionGuard.rawAccelMps2ToLinearG(
+                    val v = rideMotionGuard.rawAccelMps2ToLinearG(
                         event.values[0], event.values[1], event.values[2]
                     )
+                    latestShockG = v
+                    if (v.isFinite() && v >= 0f) lastShockEventMs = now
                 }
             }
+
+            val app = application as? AssistantApp
+            val gStatus = currentPhoneGyroStatus(now)
+            val sStatus = currentPhoneShockStatus(now)
+            VehicleTelemetryBridge.updatePhoneSensorHealth(
+                gyroStatus = gStatus,
+                gyroLastValidMs = lastGyroEventMs,
+                shockStatus = sStatus,
+                shockLastValidMs = lastShockEventMs,
+                nowMs = now
+            )
 
             val profile = _ridingProfile.value
             val resolved = VehicleTelemetryBridge.resolveEffectiveMotion(
                 phoneGyroDegS = latestGyroDegS,
+                phoneGyroStatus = gStatus,
                 phoneShockG = latestShockG,
+                phoneShockStatus = sStatus,
                 source = profile.telemetrySource,
                 nowMs = now
             )
 
-            // 1. Bounded-window terrain classification & adaptive vibration damping
+            // 1. Bounded-window terrain classification (with hysteresis) & adaptive vibration damping
             val terrainSnap = terrainClassifier.recordAndClassify(
-                gyroDegPerSec = resolved.gyroDegPerSec,
-                shockG = resolved.shockG,
+                gyroDegPerSec = resolved.gyroValue,
+                shockG = resolved.shockValue,
                 timestampMs = now,
-                speedKph = resolved.speedKph
+                speedKph = resolved.speedKph,
+                gyroStatus = resolved.gyroStatus,
+                shockStatus = resolved.shockStatus
             )
             latestTerrainSnapshot = terrainSnap
+
+            // Optional condition-based Vehicle Profile auto-matching (strictly skipped on Manual Override)
+            var activeProfile = profile
+            var matchedName = ""
+            if (app != null && profile.autoMatchProfileEnabled && !profile.manualProfileOverride) {
+                val saved = app.preferences.getVehicleProfiles()
+                val matched = TerrainClassifier.matchBestVehicleProfile(
+                    terrain = terrainSnap.terrain,
+                    mountLocation = profile.mountLocation,
+                    profiles = saved
+                )
+                if (matched != null) {
+                    matchedName = matched.name
+                    activeProfile = matched.toRidingGestureProfile(
+                        manualProfileOverride = false,
+                        autoMatchProfileEnabled = true
+                    )
+                    if (matched.id != lastAutoMatchedProfileId) {
+                        lastAutoMatchedProfileId = matched.id
+                        _ridingProfile.value = activeProfile
+                        AppLogger.info("HandGesture", "Auto-matched Vehicle Profile '${matched.name}' for ${terrainSnap.terrain.label}.")
+                    }
+                }
+            }
+
             val effectiveDamping = TerrainClassifier.computeEffectiveDamping(
-                dampingConfig = profile.damping,
-                terrain = terrainSnap.terrain
+                dampingConfig = activeProfile.damping,
+                terrain = terrainSnap.terrain,
+                manualProfileOverride = activeProfile.manualProfileOverride
             )
 
             // 2. Separated Violent-Motion Protection (temporary auto-stop & auto-resume)
@@ -160,7 +234,7 @@ class HandGestureCameraService : Service() {
                 gyroDegPerSec = resolved.gyroDegPerSec,
                 shockG = resolved.shockG,
                 timestampMs = now,
-                protection = profile.violentProtection
+                protection = activeProfile.violentProtection
             )
             if (guardStatus.justEnteredPause) {
                 motionClassifier.reset()
@@ -172,7 +246,33 @@ class HandGestureCameraService : Service() {
                     "Violent-motion protection paused gestures (${guardStatus.pauseReason}; source=${resolved.sourceLabel}; resume in ${guardStatus.remainingResumeSec}s)."
                 )
             }
-            if (guardStatus.justEnteredPause || guardStatus.justResumed || now - lastImuUiUpdateMs >= 250L) {
+
+            // 3. Motorcycle Crash / Violent-Shock + Stillness SOS Adaptation
+            val sosConfig = app?.preferences?.currentCrashSosConfig()
+            val sosEval = if (sosConfig != null && sosConfig.enabled) {
+                crashSosDetector.evaluateSample(
+                    gyroDegPerSec = resolved.gyroValue,
+                    gyroStatus = resolved.gyroStatus,
+                    shockG = resolved.shockValue,
+                    shockStatus = resolved.shockStatus,
+                    timestampMs = now,
+                    config = sosConfig,
+                    sourceLabel = resolved.sourceLabel
+                )
+            } else {
+                null
+            }
+            if (sosEval != null && sosEval.justTriggeredSos && sosEval.triggerEvent != null) {
+                AppLogger.warn(
+                    "CrashSOS",
+                    "Crash + stillness detected (${sosEval.triggerEvent.peakShockG}G / ${sosEval.triggerEvent.peakGyroDegS}°/s). Launching SosAlertActivity!"
+                )
+                runCatching {
+                    com.assistant.gemini.sos.SosAlertActivity.launch(applicationContext, sosEval.triggerEvent)
+                }
+            }
+
+            if (guardStatus.justEnteredPause || guardStatus.justResumed || sosEval?.justTriggeredSos == true || now - lastImuUiUpdateMs >= 250L) {
                 lastImuUiUpdateMs = now
                 VehicleTelemetryBridge.updateRideContext(
                     RideContextSnapshot(
@@ -195,7 +295,11 @@ class HandGestureCameraService : Service() {
                     assistantContext = terrainSnap.assistantContext,
                     effectiveDamping = effectiveDamping,
                     telemetrySourceLabel = resolved.sourceLabel,
-                    liveSpeedKph = resolved.speedKph
+                    liveSpeedKph = resolved.speedKph,
+                    gyroStatus = resolved.gyroStatus,
+                    shockStatus = resolved.shockStatus,
+                    autoMatchedProfileName = matchedName,
+                    sosStatusText = sosEval?.statusDetail.orEmpty()
                 )
             }
         }
@@ -437,12 +541,17 @@ class HandGestureCameraService : Service() {
         val gyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
         val linAccel = sm.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
             ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        hasGyroHardware = gyro != null
+        hasShockHardware = linAccel != null
         if (gyro == null && linAccel == null) return
         rideMotionGuard.reset()
         terrainClassifier.reset()
         latestTerrainSnapshot = TerrainClassificationSnapshot()
-        latestGyroDegS = 0f
-        latestShockG = 0f
+        lastGyroEventMs = 0L
+        lastShockEventMs = 0L
+        latestGyroDegS = null
+        latestShockG = null
+        lastAutoMatchedProfileId = ""
         gyro?.let { sm.registerListener(imuListener, it, SensorManager.SENSOR_DELAY_GAME) }
         linAccel?.let { sm.registerListener(imuListener, it, SensorManager.SENSOR_DELAY_GAME) }
         imuRegistered = true
@@ -455,6 +564,10 @@ class HandGestureCameraService : Service() {
         rideMotionGuard.reset()
         terrainClassifier.reset()
         latestTerrainSnapshot = TerrainClassificationSnapshot()
+        lastGyroEventMs = 0L
+        lastShockEventMs = 0L
+        latestGyroDegS = null
+        latestShockG = null
         _state.value = _state.value.copy(
             isViolentMotionPaused = false,
             violentPauseReason = "",
@@ -609,13 +722,16 @@ class HandGestureCameraService : Service() {
         val baseProfile = _ridingProfile.value
         val resolved = VehicleTelemetryBridge.resolveEffectiveMotion(
             phoneGyroDegS = latestGyroDegS,
+            phoneGyroStatus = currentPhoneGyroStatus(timestampMs),
             phoneShockG = latestShockG,
+            phoneShockStatus = currentPhoneShockStatus(timestampMs),
             source = baseProfile.telemetrySource,
             nowMs = timestampMs
         )
         val effectiveDamping = TerrainClassifier.computeEffectiveDamping(
             dampingConfig = baseProfile.damping,
-            terrain = latestTerrainSnapshot.terrain
+            terrain = latestTerrainSnapshot.terrain,
+            manualProfileOverride = baseProfile.manualProfileOverride
         )
         val profile = baseProfile.withEffectiveDamping(effectiveDamping)
         applySensitivityAndRidingValues(_headSensitivity.value, _handSensitivity.value, profile)
@@ -1092,9 +1208,15 @@ class HandGestureCameraService : Service() {
         private val _handSensitivity = MutableStateFlow(1.0f)
         private val _ridingProfile = MutableStateFlow(RidingGestureProfile())
         private val _pausedForRecorder = MutableStateFlow(false)
+        private val crashSosDetector = com.assistant.gemini.sos.CrashSosDetector()
 
         private val _state = MutableStateFlow(HandGestureUiState())
         val state: StateFlow<HandGestureUiState> = _state.asStateFlow()
+
+        fun acknowledgeSosReset(nowMs: Long = System.currentTimeMillis()) {
+            crashSosDetector.acknowledgeAndCooldown(nowMs)
+            _state.value = _state.value.copy(sosStatusText = "Armed (Cooldown)")
+        }
 
         fun updatePowerMode(mode: GesturePowerMode) {
             _powerMode.value = mode

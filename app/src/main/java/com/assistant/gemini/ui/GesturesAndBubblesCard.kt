@@ -282,22 +282,43 @@ fun HandGesturesAndFloatingBubblesCard(
                 var violentResumeSec by remember { mutableFloatStateOf(app.preferences.gestureViolentResumeDelaySec) }
                 var telemetrySource by remember { mutableStateOf(app.preferences.motionTelemetrySource) }
                 var contextSensitiveAssistant by remember { mutableStateOf(app.preferences.contextSensitiveAssistantEnabled) }
+                var manualProfileOverride by remember { mutableStateOf(app.preferences.manualProfileOverride) }
+                var autoMatchProfileEnabled by remember { mutableStateOf(app.preferences.autoMatchProfileEnabled) }
+                var activeMountLocation by remember { mutableStateOf(app.preferences.activeMountLocation) }
+                var telemetryAuthToken by remember { mutableStateOf(app.preferences.telemetryAuthToken) }
+                var telemetryAllowedSourcesText by remember { mutableStateOf(app.preferences.telemetryAllowedSourcesRaw) }
                 var lastCalibSummary by remember { mutableStateOf(app.preferences.gestureLastOffRoadCalibrationSummary) }
                 var calibDurationSec by remember { mutableStateOf(30) }
+                var calibrationHistory by remember { mutableStateOf(app.preferences.getCalibrationHistory()) }
 
                 var vehicleProfiles by remember { mutableStateOf(app.preferences.getVehicleProfiles()) }
                 var activeVehicleProfileId by remember { mutableStateOf(app.preferences.activeVehicleProfileId) }
                 var showSaveProfileDialog by remember { mutableStateOf(false) }
                 var newProfileName by remember { mutableStateOf("") }
-                var newProfileMount by remember { mutableStateOf(PhoneMountLocation.HANDLEBAR) }
+                var newProfileMount by remember { mutableStateOf(activeMountLocation) }
+                var newProfileTerrain by remember { mutableStateOf<com.assistant.gemini.gesture.TerrainState?>(null) }
 
                 val latestBikePacket by VehicleTelemetryBridge.latestPacket.collectAsState()
                 val liveRideContext by VehicleTelemetryBridge.rideContext.collectAsState()
+                val sensorHealth by VehicleTelemetryBridge.sensorHealth.collectAsState()
 
                 val offRoadRecorder = remember { OffRoadCalibrationRecorder(context) }
                 val calibState by offRoadRecorder.state.collectAsState()
                 DisposableEffect(Unit) {
                     onDispose { offRoadRecorder.cancel() }
+                }
+
+                // Automatically record each finished calibration into Calibration History
+                LaunchedEffect(calibState.recommendation) {
+                    val rec = calibState.recommendation ?: return@LaunchedEffect
+                    val label = vehicleProfiles.firstOrNull { it.id == activeVehicleProfileId }?.name
+                        ?.let { "$it · ${rec.detectedTerrain.label}" }
+                        ?: "${rec.detectedTerrain.label} · ${rec.mountLocation.shortLabel}"
+                    val entry = rec.toHistoryEntry(
+                        id = "${System.currentTimeMillis()}-${rec.sampleCount}",
+                        label = label
+                    )
+                    calibrationHistory = app.preferences.appendCalibrationHistory(entry)
                 }
 
                 fun pushRidingProfile() {
@@ -311,6 +332,9 @@ fun HandGesturesAndFloatingBubblesCard(
                     app.preferences.gestureViolentResumeDelaySec = violentResumeSec
                     app.preferences.motionTelemetrySource = telemetrySource
                     app.preferences.contextSensitiveAssistantEnabled = contextSensitiveAssistant
+                    app.preferences.manualProfileOverride = manualProfileOverride
+                    app.preferences.autoMatchProfileEnabled = autoMatchProfileEnabled
+                    app.preferences.activeMountLocation = activeMountLocation
                     HandGestureCameraService.updateRidingProfile(
                         RidingGestureProfile(
                             damping = VibrationDampingConfig(
@@ -326,7 +350,10 @@ fun HandGesturesAndFloatingBubblesCard(
                                 resumeDelaySec = violentResumeSec
                             ),
                             telemetrySource = telemetrySource,
-                            contextSensitiveAssistantEnabled = contextSensitiveAssistant
+                            contextSensitiveAssistantEnabled = contextSensitiveAssistant,
+                            manualProfileOverride = manualProfileOverride,
+                            autoMatchProfileEnabled = autoMatchProfileEnabled,
+                            mountLocation = activeMountLocation
                         )
                     )
                 }
@@ -343,6 +370,7 @@ fun HandGesturesAndFloatingBubblesCard(
                     violentResumeSec = profile.violentProtection.clampedResumeDelaySec
                     telemetrySource = profile.telemetrySource
                     contextSensitiveAssistant = profile.contextSensitiveAssistantEnabled
+                    activeMountLocation = profile.mountLocation
                     if (profile.lastCalibratedSummary.isNotBlank()) {
                         lastCalibSummary = profile.lastCalibratedSummary
                     }
@@ -381,7 +409,7 @@ fun HandGesturesAndFloatingBubblesCard(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = "Save separate damping, violent-motion protection, and telemetry setups per motorcycle & phone mount.",
+                                    text = "Save separate damping, violent-motion protection, and telemetry setups per motorcycle, mount, and terrain.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -389,7 +417,8 @@ fun HandGesturesAndFloatingBubblesCard(
                             OutlinedButton(
                                 onClick = {
                                     newProfileName = ""
-                                    newProfileMount = PhoneMountLocation.HANDLEBAR
+                                    newProfileMount = activeMountLocation
+                                    newProfileTerrain = calibState.recommendation?.detectedTerrain
                                     showSaveProfileDialog = true
                                 }
                             ) {
@@ -403,12 +432,67 @@ fun HandGesturesAndFloatingBubblesCard(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 vehicleProfiles.forEach { vp ->
+                                    val terrainTag = vp.preferredTerrain?.let { " · ${it.label}" }.orEmpty()
                                     FilterChip(
                                         selected = vp.id == activeVehicleProfileId,
                                         onClick = { loadVehicleProfile(vp) },
-                                        label = { Text("${vp.name} · ${vp.mountLocation.shortLabel}") }
+                                        label = { Text("${vp.name} · ${vp.mountLocation.shortLabel}$terrainTag") }
                                     )
                                 }
+                            }
+                        }
+
+                        // Manual Profile Override & Automatic Condition-Based Profile Matching
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Manual Profile Override (Lock Settings)", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Prevents automatic terrain adaptation or condition matching from changing your chosen settings.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = manualProfileOverride,
+                                onCheckedChange = {
+                                    manualProfileOverride = it
+                                    pushRidingProfile()
+                                }
+                            )
+                        }
+
+                        if (!manualProfileOverride && vehicleProfiles.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Auto-Select Profile by Terrain", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "Automatically switches to a matching saved bike profile when Highway, Gravel, Washboard, or Single-Track is detected.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = autoMatchProfileEnabled,
+                                    onCheckedChange = {
+                                        autoMatchProfileEnabled = it
+                                        pushRidingProfile()
+                                    }
+                                )
+                            }
+                            if (gestureState.autoMatchedProfileName.isNotBlank()) {
+                                Text(
+                                    text = "Auto-matched profile: ${gestureState.autoMatchedProfileName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
                             }
                         }
 
@@ -423,7 +507,8 @@ fun HandGesturesAndFloatingBubblesCard(
                                         val updated = app.preferences.buildCurrentVehicleProfile(
                                             id = activeVehicleProfile.id,
                                             name = activeVehicleProfile.name,
-                                            mountLocation = activeVehicleProfile.mountLocation
+                                            mountLocation = activeVehicleProfile.mountLocation,
+                                            preferredTerrain = activeVehicleProfile.preferredTerrain
                                         )
                                         vehicleProfiles = app.preferences.upsertVehicleProfile(updated)
                                     }
@@ -776,7 +861,7 @@ fun HandGesturesAndFloatingBubblesCard(
                         }
                     }
 
-                    // 4. PANEL C — Vehicle Computer Telemetry & Context-Sensitive Assistant
+                    // 4. PANEL C — Vehicle Computer Telemetry, Integrity Security & Context-Sensitive Assistant
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -786,13 +871,13 @@ fun HandGesturesAndFloatingBubblesCard(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "C. Vehicle Computer Telemetry & Context-Sensitive Assistant",
+                            text = "C. Vehicle Computer Telemetry, Sensor Freshness & Context Assistant",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "Accepts motion & speed telemetry from your motorcycle's onboard computer, CAN-bus/OBD-II bridge, DMD2, or Tasker via broadcast action `com.assistant.gemini.ACTION_VEHICLE_TELEMETRY` (extras: speed_kph/speed_mph, lean_angle_deg, gyro_deg_s, shock_g, rpm, gear, source_name).",
+                            text = "Accepts validated motion & speed telemetry via broadcast `com.assistant.gemini.ACTION_VEHICLE_TELEMETRY` (checks finiteness, physical bounds, freshness, future-clock skew, and optional auth_token/source allowlist).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -813,6 +898,31 @@ fun HandGesturesAndFloatingBubblesCard(
                             }
                         }
 
+                        // Live Sensor Freshness Indicators
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.background)
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text("Sensor Freshness & Integrity Status", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Phone Gyro: ${sensorHealth.phoneGyro.status.label} · Phone Shock: ${sensorHealth.phoneShock.status.label} · Bike ECU: ${sensorHealth.vehicleComputer.status.label}" +
+                                    if (sensorHealth.vehicleComputer.detail.isNotBlank()) " (${sensorHealth.vehicleComputer.detail})" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (sensorHealth.rejectedPacketCount > 0) {
+                                Text(
+                                    text = "Rejected invalid/unauthorized packets: ${sensorHealth.rejectedPacketCount} (Last: ${sensorHealth.lastRejectionReason})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -825,7 +935,7 @@ fun HandGesturesAndFloatingBubblesCard(
                                 val shockStr = pkt.shockG?.let { String.format(Locale.US, "%.2fG", it) } ?: "—"
                                 "Last Bike Packet (${pkt.sourceName}): $speedStr · $gyroStr · $shockStr"
                             } else {
-                                "No vehicle computer packets received yet (Phone IMU active)."
+                                "No vehicle computer packets received yet."
                             }
                             Text(
                                 text = bikeStatusText,
@@ -843,7 +953,8 @@ fun HandGesturesAndFloatingBubblesCard(
                                             shockG = 0.58f,
                                             rpm = 4800,
                                             gear = 4,
-                                            sourceName = "Simulated Bike ECU"
+                                            sourceName = "Simulated Bike ECU",
+                                            authToken = telemetryAuthToken
                                         )
                                     )
                                 }
@@ -851,6 +962,39 @@ fun HandGesturesAndFloatingBubblesCard(
                                 Text("Test Packet")
                             }
                         }
+
+                        // Optional Telemetry Sender Authentication (Auth Token & Allowed Source Allowlist)
+                        SecretTextField(
+                            value = telemetryAuthToken,
+                            onValueChange = {
+                                telemetryAuthToken = it
+                                app.preferences.telemetryAuthToken = it
+                                VehicleTelemetryBridge.setSecurityPolicy(
+                                    com.assistant.gemini.gesture.TelemetrySecurityPolicy(
+                                        requiredAuthToken = it,
+                                        allowedSourceNames = app.preferences.telemetryAllowedSources
+                                    )
+                                )
+                            },
+                            label = "Telemetry Auth Token (Optional Broadcast Secret)",
+                        )
+                        OutlinedTextField(
+                            value = telemetryAllowedSourcesText,
+                            onValueChange = {
+                                telemetryAllowedSourcesText = it
+                                app.preferences.telemetryAllowedSourcesRaw = it
+                                VehicleTelemetryBridge.setSecurityPolicy(
+                                    com.assistant.gemini.gesture.TelemetrySecurityPolicy(
+                                        requiredAuthToken = telemetryAuthToken,
+                                        allowedSourceNames = app.preferences.telemetryAllowedSources
+                                    )
+                                )
+                            },
+                            label = { Text("Allowed Telemetry Sources (Optional comma-separated)") },
+                            placeholder = { Text("e.g. KTM CAN-Bus, OBDLink MX+, Simulated Bike ECU") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.background)
 
@@ -887,7 +1031,7 @@ fun HandGesturesAndFloatingBubblesCard(
                         }
                     }
 
-                    // 5. PANEL D — Streaming O(1) Off-Road Learning / Calibration Mode
+                    // 5. PANEL D — Mount-Specific Streaming O(1) Off-Road Learning, Quality & Calibration History
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -897,16 +1041,34 @@ fun HandGesturesAndFloatingBubblesCard(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "D. Streaming Off-Road Learning Mode (O(1) Constant Memory)",
+                            text = "D. Mount-Specific Streaming Learning & Calibration History",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "Uses streaming quantile statistics (constant RAM — safe for unlimited Free-Ride sessions) from your chosen telemetry source to calibrate both Vibration Damping and Violent-Motion Protection separately.",
+                            text = "Constant-memory streaming quantiles with explicit per-sensor validity checks (missing/stale sensors never masquerade as smooth riding), mount harmonic scaling, and automatic quality grading.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
+                        Text("Active Phone Mount (Mount-Specific Learning):", style = MaterialTheme.typography.labelMedium)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            PhoneMountLocation.entries.forEach { loc ->
+                                FilterChip(
+                                    selected = activeMountLocation == loc,
+                                    enabled = !calibState.isLearning,
+                                    onClick = {
+                                        activeMountLocation = loc
+                                        pushRidingProfile()
+                                    },
+                                    label = { Text(loc.shortLabel) }
+                                )
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -931,7 +1093,8 @@ fun HandGesturesAndFloatingBubblesCard(
                                     onClick = {
                                         offRoadRecorder.startLearning(
                                             durationSec = calibDurationSec,
-                                            telemetrySource = telemetrySource
+                                            telemetrySource = telemetrySource,
+                                            mountLocation = activeMountLocation
                                         )
                                     }
                                 ) {
@@ -957,15 +1120,17 @@ fun HandGesturesAndFloatingBubblesCard(
                             Text(
                                 text = String.format(
                                     Locale.US,
-                                    "Learning %.0fs (%s · %s) · Live: %.0f°/s · %.2fG · Peaks: %.0f°/s · %.2fG (%d streaming samples)",
+                                    "Learning %.0fs (%s · %s · %s) · Gyro:%s %.0f°/s · Shock:%s %.2fG · Valid: %dG/%dS",
                                     calibState.elapsedSec,
                                     calibState.liveTerrain.label,
+                                    calibState.mountLocation.shortLabel,
                                     calibState.activeSourceLabel,
+                                    calibState.gyroStatus.label,
                                     calibState.liveGyroDegS,
+                                    calibState.shockStatus.label,
                                     calibState.liveShockG,
-                                    calibState.peakGyroDegS,
-                                    calibState.peakShockG,
-                                    calibState.sampleCount
+                                    calibState.validGyroSamples,
+                                    calibState.validShockSamples
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
@@ -973,6 +1138,18 @@ fun HandGesturesAndFloatingBubblesCard(
                         }
 
                         calibState.recommendation?.let { rec ->
+                            val qualityColor = when (rec.quality) {
+                                com.assistant.gemini.gesture.CalibrationQuality.EXCELLENT,
+                                com.assistant.gemini.gesture.CalibrationQuality.GOOD -> MaterialTheme.colorScheme.secondary
+                                com.assistant.gemini.gesture.CalibrationQuality.FAIR -> MaterialTheme.colorScheme.primary
+                                com.assistant.gemini.gesture.CalibrationQuality.INSUFFICIENT -> MaterialTheme.colorScheme.error
+                            }
+                            Text(
+                                text = "Quality: ${rec.quality.label} — ${rec.qualityReason}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = qualityColor
+                            )
                             Text(
                                 text = "Calculated: ${rec.summaryText}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -1014,7 +1191,8 @@ fun HandGesturesAndFloatingBubblesCard(
                                             val updated = app.preferences.buildCurrentVehicleProfile(
                                                 id = activeVehicleProfile.id,
                                                 name = activeVehicleProfile.name,
-                                                mountLocation = activeVehicleProfile.mountLocation
+                                                mountLocation = rec.mountLocation,
+                                                preferredTerrain = rec.detectedTerrain
                                             )
                                             vehicleProfiles = app.preferences.upsertVehicleProfile(updated)
                                         }
@@ -1038,6 +1216,69 @@ fun HandGesturesAndFloatingBubblesCard(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+
+                        // Calibration History Viewer (compare & re-apply past Highway/Gravel/Washboard/Single-Track rides)
+                        if (calibrationHistory.isNotEmpty()) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.background)
+                            Text(
+                                text = "Calibration History (${calibrationHistory.size} saved rides)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            calibrationHistory.take(8).forEach { entry ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(MaterialTheme.colorScheme.background)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${entry.label} [${entry.quality.label}]",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "%.0fs · RMS %.0f°/s / %.2fG · Damp %d%% · Prot >%.0f°/s / %.1fG",
+                                                entry.durationSec,
+                                                entry.rmsGyroDegS,
+                                                entry.rmsShockG,
+                                                (entry.recommendedDamping * 100f).roundToInt(),
+                                                entry.recommendedGyroCutoffDegS,
+                                                entry.recommendedShockCutoffG
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            vibrationDamping = entry.recommendedDamping
+                                            violentGyroCutoff = entry.recommendedGyroCutoffDegS
+                                            violentShockCutoff = entry.recommendedShockCutoffG
+                                            violentResumeSec = entry.recommendedResumeDelaySec
+                                            activeMountLocation = entry.mountLocation
+                                            lastCalibSummary = entry.summaryText
+                                            app.preferences.gestureLastOffRoadCalibrationSummary = entry.summaryText
+                                            pushRidingProfile()
+                                        }
+                                    ) {
+                                        Text("Apply")
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            calibrationHistory = app.preferences.deleteCalibrationHistoryEntry(entry.id)
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Delete history entry")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1048,7 +1289,7 @@ fun HandGesturesAndFloatingBubblesCard(
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(
-                                    "Saves your current Vibration Damping, Violent-Motion Protection, Telemetry Source, and Context-Sensitive Assistant settings for this motorcycle & mount.",
+                                    "Saves your current Vibration Damping, Violent-Motion Protection, Telemetry Source, Mount Location, and optional target Terrain for automatic condition matching.",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 OutlinedTextField(
@@ -1072,17 +1313,39 @@ fun HandGesturesAndFloatingBubblesCard(
                                         )
                                     }
                                 }
+                                Text("Target Terrain (for optional Auto-Match):", style = MaterialTheme.typography.labelMedium)
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = newProfileTerrain == null,
+                                        onClick = { newProfileTerrain = null },
+                                        label = { Text("Any") }
+                                    )
+                                    com.assistant.gemini.gesture.TerrainState.entries
+                                        .filter { it != com.assistant.gemini.gesture.TerrainState.STATIONARY }
+                                        .forEach { tr ->
+                                            FilterChip(
+                                                selected = newProfileTerrain == tr,
+                                                onClick = { newProfileTerrain = tr },
+                                                label = { Text(tr.label) }
+                                            )
+                                        }
+                                }
                             }
                         },
                         confirmButton = {
                             Button(
                                 enabled = newProfileName.trim().isNotEmpty(),
                                 onClick = {
+                                    activeMountLocation = newProfileMount
                                     pushRidingProfile()
                                     val profile = app.preferences.buildCurrentVehicleProfile(
                                         id = UUID.randomUUID().toString(),
                                         name = newProfileName.trim(),
-                                        mountLocation = newProfileMount
+                                        mountLocation = newProfileMount,
+                                        preferredTerrain = newProfileTerrain
                                     )
                                     vehicleProfiles = app.preferences.upsertVehicleProfile(profile)
                                     app.preferences.activeVehicleProfileId = profile.id

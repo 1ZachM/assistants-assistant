@@ -69,18 +69,64 @@ enum class HandGestureType(val label: String) {
 }
 
 /**
- * Phone mounting location on a motorcycle or off-road vehicle — used to organize saved
- * [VehicleRidingProfile] calibration profiles (handlebar mounts experience very different
- * harmonics than fairing/rally tower or tank bag mounts).
+ * Explicit 4-state measurement semantics so missing, stale, or invalid sensor data can never be
+ * silently mistaken for a valid `0.0` ("smooth riding") reading.
  */
 @Serializable
-enum class PhoneMountLocation(val label: String, val shortLabel: String) {
-    HANDLEBAR("Handlebar Mount", "Handlebar"),
-    TRIPLE_CLAMP("Triple Clamp / Stem", "Triple Clamp"),
-    FAIRING_TOWER("Fairing / Rally Tower", "Rally Tower"),
-    TANK_BAG("Tank Bag / Top Mount", "Tank Bag"),
-    DASH_BAR("Dash / GPS Bar", "Dash Bar"),
-    OTHER("Other Mount", "Other")
+enum class MeasurementStatus(val label: String) {
+    VALID("Valid"),
+    MISSING("Missing"),
+    STALE("Stale"),
+    INVALID("Invalid")
+}
+
+data class SensorChannelHealth(
+    val status: MeasurementStatus = MeasurementStatus.MISSING,
+    val label: String = "",
+    val lastValidMs: Long = 0L,
+    val detail: String = ""
+)
+
+data class SensorHealthSummary(
+    val phoneGyro: SensorChannelHealth = SensorChannelHealth(MeasurementStatus.MISSING, "Phone Gyro"),
+    val phoneShock: SensorChannelHealth = SensorChannelHealth(MeasurementStatus.MISSING, "Phone Shock"),
+    val vehicleComputer: SensorChannelHealth = SensorChannelHealth(MeasurementStatus.MISSING, "Vehicle Computer"),
+    val rejectedPacketCount: Int = 0,
+    val lastRejectionReason: String = ""
+)
+
+/**
+ * Calibration session quality grade distinguishing reliable dual-sensor rides from partial or
+ * insufficient data captures.
+ */
+@Serializable
+enum class CalibrationQuality(val label: String) {
+    EXCELLENT("Excellent"),
+    GOOD("Good"),
+    FAIR("Fair"),
+    INSUFFICIENT("Insufficient")
+}
+
+/**
+ * Phone mounting location on a motorcycle or off-road vehicle — used for mount-specific learning
+ * and organizing saved [VehicleRidingProfile] calibration profiles.
+ *
+ * [mountHarmonicFactor] accounts for typical mounting-point resonance differences
+ * (handlebars & triple clamps transmit sharper high-frequency engine/fork harmonics than
+ * damped tank bags or fairing rally towers).
+ */
+@Serializable
+enum class PhoneMountLocation(
+    val label: String,
+    val shortLabel: String,
+    val mountHarmonicFactor: Float = 1.0f
+) {
+    HANDLEBAR("Handlebar Mount", "Handlebar", 1.08f),
+    TRIPLE_CLAMP("Triple Clamp / Stem", "Triple Clamp", 1.06f),
+    FAIRING_TOWER("Fairing / Rally Tower", "Rally Tower", 0.96f),
+    TANK_BAG("Tank Bag / Top Mount", "Tank Bag", 0.92f),
+    DASH_BAR("Dash / GPS Bar", "Dash Bar", 1.04f),
+    OTHER("Other Mount", "Other", 1.00f)
 }
 
 /**
@@ -102,14 +148,15 @@ enum class MotionTelemetrySource(val label: String, val shortLabel: String) {
 enum class TerrainState(
     val label: String,
     val adaptiveDampingBoost: Float,
-    val minimumSuggestedDamping: Float
+    val minimumSuggestedDamping: Float,
+    val roughnessRank: Int
 ) {
-    STATIONARY("Stationary", 0.0f, 0.0f),
-    HIGHWAY_CRUISE("Highway / Street", 0.0f, 0.45f),
-    GRAVEL_ROAD("Gravel Road", 0.15f, 0.90f),
-    WASHBOARD("Washboard", 0.30f, 1.25f),
-    ROUGH_TRAIL("Rough Trail", 0.45f, 1.50f),
-    AGGRESSIVE_SINGLE_TRACK("Aggressive Single-Track", 0.60f, 1.80f)
+    STATIONARY("Stationary", 0.0f, 0.0f, 0),
+    HIGHWAY_CRUISE("Highway / Street", 0.0f, 0.45f, 1),
+    GRAVEL_ROAD("Gravel Road", 0.15f, 0.90f, 2),
+    WASHBOARD("Washboard", 0.30f, 1.25f, 3),
+    ROUGH_TRAIL("Rough Trail", 0.45f, 1.50f, 4),
+    AGGRESSIVE_SINGLE_TRACK("Aggressive Single-Track", 0.60f, 1.80f, 5)
 }
 
 /**
@@ -199,6 +246,36 @@ data class ViolentMotionProtectionConfig(
 }
 
 /**
+ * Persisted record of a completed calibration ride so the rider can compare Highway, Gravel,
+ * Washboard, Technical Single-Track, Touring, and mount-specific runs over time or re-apply them.
+ */
+@Serializable
+data class CalibrationHistoryEntry(
+    val id: String,
+    val timestampMs: Long,
+    val label: String,
+    val mountLocation: PhoneMountLocation = PhoneMountLocation.HANDLEBAR,
+    val detectedTerrain: TerrainState = TerrainState.HIGHWAY_CRUISE,
+    val quality: CalibrationQuality = CalibrationQuality.GOOD,
+    val qualityReason: String = "",
+    val durationSec: Float = 0f,
+    val sampleCount: Int = 0,
+    val validGyroSamples: Int = 0,
+    val validShockSamples: Int = 0,
+    val rmsGyroDegS: Float = 0f,
+    val rmsShockG: Float = 0f,
+    val p90GyroDegS: Float = 0f,
+    val p90ShockG: Float = 0f,
+    val maxGyroDegS: Float = 0f,
+    val maxShockG: Float = 0f,
+    val recommendedDamping: Float = 0.65f,
+    val recommendedGyroCutoffDegS: Float = RidingGestureProfile.DEFAULT_VIOLENT_GYRO_DEG_S,
+    val recommendedShockCutoffG: Float = RidingGestureProfile.DEFAULT_VIOLENT_SHOCK_G,
+    val recommendedResumeDelaySec: Float = RidingGestureProfile.DEFAULT_VIOLENT_RESUME_SEC,
+    val summaryText: String = ""
+)
+
+/**
  * Saved calibration & riding configuration profile for an individual motorcycle, mount location,
  * and riding setup (e.g., "KTM 890 Adv · Rally Tower", "Road Glide · Handlebar").
  */
@@ -211,14 +288,21 @@ data class VehicleRidingProfile(
     val violentProtection: ViolentMotionProtectionConfig = ViolentMotionProtectionConfig(),
     val telemetrySource: MotionTelemetrySource = MotionTelemetrySource.PHONE_IMU,
     val contextSensitiveAssistantEnabled: Boolean = false,
+    val preferredTerrain: TerrainState? = null,
     val lastCalibratedSummary: String = "",
     val updatedAtMs: Long = 0L
 ) {
-    fun toRidingGestureProfile(): RidingGestureProfile = RidingGestureProfile(
+    fun toRidingGestureProfile(
+        manualProfileOverride: Boolean = false,
+        autoMatchProfileEnabled: Boolean = false
+    ): RidingGestureProfile = RidingGestureProfile(
         damping = damping,
         violentProtection = violentProtection,
         telemetrySource = telemetrySource,
-        contextSensitiveAssistantEnabled = contextSensitiveAssistantEnabled
+        contextSensitiveAssistantEnabled = contextSensitiveAssistantEnabled,
+        manualProfileOverride = manualProfileOverride,
+        autoMatchProfileEnabled = autoMatchProfileEnabled,
+        mountLocation = mountLocation
     )
 }
 
@@ -234,7 +318,12 @@ data class RidingGestureProfile(
     val damping: VibrationDampingConfig = VibrationDampingConfig(),
     val violentProtection: ViolentMotionProtectionConfig = ViolentMotionProtectionConfig(),
     val telemetrySource: MotionTelemetrySource = MotionTelemetrySource.PHONE_IMU,
-    val contextSensitiveAssistantEnabled: Boolean = false
+    val contextSensitiveAssistantEnabled: Boolean = false,
+    /** When true, prevents automatic terrain adaptation or condition matching from overriding rider settings. */
+    val manualProfileOverride: Boolean = false,
+    /** When true (and [manualProfileOverride] is false), matches live terrain against saved vehicle profiles. */
+    val autoMatchProfileEnabled: Boolean = false,
+    val mountLocation: PhoneMountLocation = PhoneMountLocation.HANDLEBAR
 ) {
     /** Compatibility constructor preserving direct parameter call sites. */
     constructor(
@@ -247,7 +336,10 @@ data class RidingGestureProfile(
         violentMotionResumeDelaySec: Float = DEFAULT_VIOLENT_RESUME_SEC,
         adaptiveTerrainEnabled: Boolean = false,
         telemetrySource: MotionTelemetrySource = MotionTelemetrySource.PHONE_IMU,
-        contextSensitiveAssistantEnabled: Boolean = false
+        contextSensitiveAssistantEnabled: Boolean = false,
+        manualProfileOverride: Boolean = false,
+        autoMatchProfileEnabled: Boolean = false,
+        mountLocation: PhoneMountLocation = PhoneMountLocation.HANDLEBAR
     ) : this(
         damping = VibrationDampingConfig(
             dampingLevel = vibrationDamping,
@@ -262,7 +354,10 @@ data class RidingGestureProfile(
             resumeDelaySec = violentMotionResumeDelaySec
         ),
         telemetrySource = telemetrySource,
-        contextSensitiveAssistantEnabled = contextSensitiveAssistantEnabled
+        contextSensitiveAssistantEnabled = contextSensitiveAssistantEnabled,
+        manualProfileOverride = manualProfileOverride,
+        autoMatchProfileEnabled = autoMatchProfileEnabled,
+        mountLocation = mountLocation
     )
 
     // Delegating properties for vibration damping

@@ -141,6 +141,15 @@ class TtsManager(
         }
     }
 
+    /** Fire-and-forget speech (flushes queue); used for urgent SOS warnings. */
+    fun speak(text: String) {
+        val engine = tts ?: return
+        if (!_isReady.value || text.isBlank()) return
+        applySettings()
+        val id = UUID.randomUUID().toString()
+        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+    }
+
     suspend fun speakAndAwait(text: String) {
         val engine = tts ?: return
         if (!_isReady.value || text.isBlank()) return
