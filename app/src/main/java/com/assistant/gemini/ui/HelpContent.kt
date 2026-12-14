@@ -151,19 +151,19 @@ object HelpContent {
             id = TOPIC_SETTINGS_BACKUP,
             title = "Settings & App Config Backup (Local, Drive, Nextcloud, MEGA)",
             category = "Memory & Backup",
-            summary = "Export and restore all app settings, themes, wake phrases, TTS settings, and per-app rules — separate from the AI Learning Memory database — with optional AES-256 encryption.",
+            summary = "Export and restore ALL app settings — Telegram, OsmAnd + favorites, AI providers & keys, themes, triggers, TTS, gestures, bubbles, WebDAV, and per-app rules — with optional AES-256 encryption.",
             body = """
-                Settings Backup saves your app preferences, theme/accent colors, triggers, TTS voice/speed/pitch, follow-up timing, and Apps-tab per-app rules (completely separate from the AI Learning Memory DB).
+                Settings Backup saves 100% of your app preferences — including Telegram (delivery mode, auto-run, api_id, api_hash), OsmAnd (routing profile, auto-run, synced favorites & curated quick favorites), AI providers & API keys, themes/accent colors, triggers, TTS voice/speed/pitch, follow-up timing, camera gestures & finger actions, cutout pill dimensions, floating bubble sizes/colors/positions, Wear companion, WebDAV settings, and Apps-tab per-app rules (completely separate from the AI Learning Memory DB).
 
                 • Supported Destinations:
                   - Local Storage & Cloud Apps (Android SAF): Pick Local Storage, Google Drive, Nextcloud, MEGA, OneDrive, Proton Drive, or Syncthing via Android's native document picker. You can also save a default backup folder for one-tap backups.
                   - Direct Nextcloud / WebDAV Sync: Enter your Nextcloud WebDAV URL (e.g., https://cloud.example.com/remote.php/dav/files/username), username, and an App Password (obfuscated) for one-tap upload/restore.
                   - Google Drive (AssistantBackups/SettingsBackups/): Available when signed into Google Drive.
 
-                • Protecting Secrets (API Keys & Telegram Hash):
-                  By default, secrets are EXCLUDED from settings backups. If you turn on 'Include API keys & Telegram hash', always set an Encryption Passphrase so the file is encrypted with AES-256-GCM + PBKDF2 before saving.
+                • Protecting Secrets (API Keys & Telegram Credentials):
+                  'Include API Keys & Telegram Credentials' is ON by default so restoring onto a fresh install or second phone brings back Telegram api_id/api_hash and all AI API keys automatically. Set an Encryption Passphrase before exporting to cloud folders to protect the file with AES-256-GCM + PBKDF2, or toggle secrets OFF for a redacted shareable backup.
             """.trimIndent(),
-            keywords = listOf("backup", "restore", "save", "export", "import", "nextcloud", "webdav", "mega", "google drive", "local", "encrypt", "aes", "passphrase")
+            keywords = listOf("backup", "restore", "save", "export", "import", "telegram", "osmand", "favorites", "nextcloud", "webdav", "mega", "google drive", "local", "encrypt", "aes", "passphrase")
         ),
         HelpTopic(
             id = TOPIC_FOLLOW_UP_TIMING,

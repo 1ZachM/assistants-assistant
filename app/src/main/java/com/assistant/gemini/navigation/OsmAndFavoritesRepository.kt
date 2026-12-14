@@ -53,6 +53,15 @@ class OsmAndFavoritesRepository(
     private val _quickFavoriteNames = MutableStateFlow(loadQuickFavoriteNames())
     val quickFavoriteNames: StateFlow<List<String>> = _quickFavoriteNames.asStateFlow()
 
+    /**
+     * Reloads in-memory favorites and curated quick-slot ordering from [AppPreferences]
+     * (for example immediately after restoring a Settings Backup).
+     */
+    fun reloadFromPreferences() {
+        _favorites.value = loadPersisted()
+        _quickFavoriteNames.value = loadQuickFavoriteNames()
+    }
+
     fun getAll(): List<OsmAndFavorite> = _favorites.value
 
     fun getQuickFavorites(defaultLimit: Int = DEFAULT_QUICK_LIMIT): List<OsmAndFavorite> =

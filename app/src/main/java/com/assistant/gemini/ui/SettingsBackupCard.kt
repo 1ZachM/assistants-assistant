@@ -20,6 +20,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,16 +48,19 @@ fun SettingsBackupAndRestoreCard(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val settingsRevision by app.settingsRevision.collectAsState()
 
-    var includeSecrets by remember { mutableStateOf(app.preferences.settingsBackupIncludeSecrets) }
+    var includeSecrets by remember(settingsRevision) { mutableStateOf(app.preferences.settingsBackupIncludeSecrets) }
+    var deviceSyncName by remember { mutableStateOf(app.preferences.effectiveDeviceSyncName()) }
+    var keepDeviceLayout by remember { mutableStateOf(app.preferences.keepDeviceLayoutOnRestore) }
     var passphrase by remember { mutableStateOf("") }
     var savedFolderUri by remember { mutableStateOf(app.preferences.settingsBackupSafTreeUri) }
 
-    var showWebDavSection by remember { mutableStateOf(app.preferences.webDavUrl.isNotBlank()) }
-    var webDavUrl by remember { mutableStateOf(app.preferences.webDavUrl) }
-    var webDavUser by remember { mutableStateOf(app.preferences.webDavUsername) }
-    var webDavPass by remember { mutableStateOf(app.preferences.webDavPassword) }
-    var webDavFolder by remember { mutableStateOf(app.preferences.webDavFolderPath) }
+    var showWebDavSection by remember(settingsRevision) { mutableStateOf(app.preferences.webDavUrl.isNotBlank()) }
+    var webDavUrl by remember(settingsRevision) { mutableStateOf(app.preferences.webDavUrl) }
+    var webDavUser by remember(settingsRevision) { mutableStateOf(app.preferences.webDavUsername) }
+    var webDavPass by remember(settingsRevision) { mutableStateOf(app.preferences.webDavPassword) }
+    var webDavFolder by remember(settingsRevision) { mutableStateOf(app.preferences.webDavFolderPath) }
 
     var isBusy by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf(app.preferences.lastSettingsBackupSummary.ifBlank { null }) }
@@ -88,7 +92,8 @@ fun SettingsBackupAndRestoreCard(
                 isBusy = true
                 val res = app.settingsBackupManager.importFromUri(
                     uri = uri,
-                    passphrase = passphrase
+                    passphrase = passphrase,
+                    preserveScreenLayout = keepDeviceLayout
                 )
                 isError = res.isFailure
                 statusMessage = res.getOrElse { it.message ?: "Restore failed." }
@@ -136,9 +141,21 @@ fun SettingsBackupAndRestoreCard(
             }
 
             Text(
-                text = "Save or restore all app settings, themes, triggers, TTS voice, and per-app rules to Local Storage, Google Drive, Nextcloud, MEGA, or any Android storage provider. (Separate from the AI Learning Memory database.)",
+                text = "Save or restore ALL app settings — including Telegram (mode, auto-run, api_id/api_hash), OsmAnd (profile, auto-run, synced & quick favorites), AI providers & keys, themes, triggers, TTS voice, gestures, cutout pill, floating bubbles (sizes/colors/positions), WebDAV, and per-app rules. Multi-device safe: files are tagged by Device Name and keep each device's own storage/subfolder grants.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            OutlinedTextField(
+                value = deviceSyncName,
+                onValueChange = {
+                    deviceSyncName = it
+                    app.preferences.deviceSyncName = it
+                },
+                label = { Text("This Device Name (Tags Shared Folder Backups)") },
+                placeholder = { Text("Pixel_9_Pro_XL") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
             )
 
             Row(
@@ -147,9 +164,9 @@ fun SettingsBackupAndRestoreCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Include API Keys & Telegram Hash", style = MaterialTheme.typography.bodyMedium)
+                    Text("Include API Keys & Telegram Credentials", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Off by default for safety. If enabled, enter an encryption passphrase below.",
+                        "On by default so Telegram api_id/api_hash, AI API keys, and WebDAV password are backed up too. Add an AES-256 passphrase below if storing in cloud folders, or turn off for a redacted backup.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -159,6 +176,28 @@ fun SettingsBackupAndRestoreCard(
                     onCheckedChange = {
                         includeSecrets = it
                         app.preferences.settingsBackupIncludeSecrets = it
+                    }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Keep This Device's Screen Layout on Restore", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Enable when restoring a backup from a different phone/tablet so this device keeps its own cutout pill size and bubble X/Y positions.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = keepDeviceLayout,
+                    onCheckedChange = {
+                        keepDeviceLayout = it
+                        app.preferences.keepDeviceLayoutOnRestore = it
                     }
                 )
             }
@@ -178,7 +217,10 @@ fun SettingsBackupAndRestoreCard(
                 Button(
                     enabled = !isBusy,
                     onClick = {
-                        val fileName = SettingsBackupManager.defaultBackupFileName(encrypted = passphrase.isNotBlank())
+                        val fileName = SettingsBackupManager.defaultBackupFileName(
+                            encrypted = passphrase.isNotBlank(),
+                            deviceName = app.preferences.effectiveDeviceSyncName()
+                        )
                         exportFileLauncher.launch(fileName)
                     }
                 ) {
@@ -327,7 +369,8 @@ fun SettingsBackupAndRestoreCard(
                             scope.launch {
                                 isBusy = true
                                 val res = app.settingsBackupManager.downloadFromNextcloudWebDav(
-                                    passphrase = passphrase
+                                    passphrase = passphrase,
+                                    preserveScreenLayout = keepDeviceLayout
                                 )
                                 isError = res.isFailure
                                 statusMessage = res.getOrElse { it.message ?: "WebDAV restore failed." }

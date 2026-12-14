@@ -101,6 +101,9 @@ class AssistantApp : Application() {
     private val _themeSettings = kotlinx.coroutines.flow.MutableStateFlow(com.assistant.gemini.ui.ThemeSettings())
     val themeSettings: kotlinx.coroutines.flow.StateFlow<com.assistant.gemini.ui.ThemeSettings> = _themeSettings
 
+    private val _settingsRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val settingsRevision: kotlinx.coroutines.flow.StateFlow<Long> = _settingsRevision
+
     override fun onCreate() {
         super.onCreate()
         com.assistant.gemini.diagnostics.AppLogger.init(this)
@@ -131,7 +134,8 @@ class AssistantApp : Application() {
         settingsBackupManager = SettingsBackupManager(
             context = this,
             preferences = preferences,
-            onThemeRestored = { restored -> _themeSettings.value = restored }
+            onThemeRestored = { restored -> _themeSettings.value = restored },
+            onSettingsRestored = { onSettingsRestoredFromBackup() }
         )
         geminiClient = GeminiClient()
         openRouterClient = OpenRouterClient()
@@ -254,6 +258,44 @@ class AssistantApp : Application() {
             enabled = preferences.floatingBubblesEnabled,
             selectedBubbles = preferences.enabledFloatingBubbles
         )
+    }
+
+    /**
+     * Immediately refreshes all in-memory repositories, services, overlays, TTS, Telegram TDLib,
+     * and Compose UI screens after a Settings Backup is restored.
+     */
+    fun onSettingsRestoredFromBackup() {
+        _themeSettings.value = preferences.currentThemeSettings()
+        osmAndFavoritesRepository.reloadFromPreferences()
+        _settingsRevision.value = _settingsRevision.value + 1L
+
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            runCatching {
+                ttsManager.applySettings(
+                    speechRate = preferences.ttsSpeechRate,
+                    pitch = preferences.ttsPitch,
+                    voiceName = preferences.ttsVoiceName
+                )
+            }
+            runCatching { syncWakeWordService() }
+            runCatching { syncHandGestureService() }
+            runCatching { syncFloatingBubbles() }
+            runCatching {
+                com.assistant.gemini.overlay.CutoutVoiceOverlayService.refreshLiveLayout(this)
+            }
+            runCatching {
+                if (preferences.wearCompanionEnabled) {
+                    wearCompanionManager.syncCompanionNotification()
+                } else {
+                    wearCompanionManager.dismissCompanionNotification()
+                }
+            }
+            runCatching {
+                if (preferences.telegramApiId > 0 && preferences.telegramApiHash.isNotBlank()) {
+                    tdLibManager.start(preferences.telegramApiId, preferences.telegramApiHash)
+                }
+            }
+        }
     }
 
     override fun onTerminate() {

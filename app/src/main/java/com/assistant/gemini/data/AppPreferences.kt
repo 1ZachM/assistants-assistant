@@ -62,9 +62,27 @@ data class AppInteractionConfig(
     val directActions: List<DirectAppAction> = emptyList()
 )
 
-class AppPreferences(context: Context) {
-    private val prefs: SharedPreferences =
+/**
+ * Complete typed snapshot of SharedPreferences entries used by Settings Backup so
+ * 100% of settings (including dynamic per-bubble, finger gesture, Telegram, OsmAnd,
+ * and future keys) are backed up and restored without omission.
+ */
+@Serializable
+data class RawPreferencesSnapshot(
+    val strings: Map<String, String> = emptyMap(),
+    val booleans: Map<String, Boolean> = emptyMap(),
+    val ints: Map<String, Int> = emptyMap(),
+    val longs: Map<String, Long> = emptyMap(),
+    val floats: Map<String, Float> = emptyMap(),
+    val stringSets: Map<String, List<String>> = emptyMap()
+)
+
+class AppPreferences internal constructor(
+    private val prefs: SharedPreferences
+) {
+    constructor(context: Context) : this(
         context.getSharedPreferences("gemini_assistant_prefs", Context.MODE_PRIVATE)
+    )
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -350,8 +368,23 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit().putString(KEY_SETTINGS_BACKUP_SAF_URI, value.trim()).apply()
 
     var settingsBackupIncludeSecrets: Boolean
-        get() = prefs.getBoolean(KEY_SETTINGS_BACKUP_INCLUDE_SECRETS, false)
+        get() = prefs.getBoolean(KEY_SETTINGS_BACKUP_INCLUDE_SECRETS, true)
         set(value) = prefs.edit().putBoolean(KEY_SETTINGS_BACKUP_INCLUDE_SECRETS, value).apply()
+
+    var deviceSyncName: String
+        get() = prefs.getString(KEY_DEVICE_SYNC_NAME, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_DEVICE_SYNC_NAME, sanitizeDeviceName(value)).apply()
+
+    fun effectiveDeviceSyncName(): String {
+        val custom = sanitizeDeviceName(deviceSyncName)
+        if (custom.isNotEmpty()) return custom
+        val hwModel = runCatching { android.os.Build.MODEL }.getOrNull().orEmpty()
+        return sanitizeDeviceName(hwModel).ifEmpty { "AndroidDevice" }
+    }
+
+    var keepDeviceLayoutOnRestore: Boolean
+        get() = prefs.getBoolean(KEY_KEEP_DEVICE_LAYOUT_ON_RESTORE, false)
+        set(value) = prefs.edit().putBoolean(KEY_KEEP_DEVICE_LAYOUT_ON_RESTORE, value).apply()
 
     var webDavUrl: String
         get() = prefs.getString(KEY_WEBDAV_URL, "") ?: ""
@@ -697,6 +730,125 @@ class AppPreferences(context: Context) {
         AiProvider.LOCAL_OFFLINE -> "Offline LLM"
     }
 
+    fun getAllFingerGestureActions(): Map<Int, String> =
+        (1..5).associateWith { getFingerGestureAction(it).name }
+
+    fun getAllBubbleSizesDp(): Map<String, Int> {
+        val prefix = "bubble_size_dp_"
+        val out = linkedMapOf<String, Int>()
+        prefs.all.forEach { (k, v) ->
+            if (k.startsWith(prefix) && v is Int) {
+                out[k.removePrefix(prefix)] = v
+            }
+        }
+        return out
+    }
+
+    fun getAllBubbleColorsArgb(): Map<String, Int> {
+        val prefix = "bubble_color_argb_"
+        val out = linkedMapOf<String, Int>()
+        prefs.all.forEach { (k, v) ->
+            if (k.startsWith(prefix) && v is Int) {
+                out[k.removePrefix(prefix)] = v
+            }
+        }
+        return out
+    }
+
+    fun getAllBubbleAlphasPct(): Map<String, Int> {
+        val prefix = "bubble_alpha_pct_"
+        val out = linkedMapOf<String, Int>()
+        prefs.all.forEach { (k, v) ->
+            if (k.startsWith(prefix) && v is Int) {
+                out[k.removePrefix(prefix)] = v
+            }
+        }
+        return out
+    }
+
+    fun getAllBubblePositions(): Map<String, List<Int>> {
+        val xPrefix = "bubble_pos_x_"
+        val yPrefix = "bubble_pos_y_"
+        val ids = linkedSetOf<String>()
+        prefs.all.keys.forEach { k ->
+            when {
+                k.startsWith(xPrefix) -> ids += k.removePrefix(xPrefix)
+                k.startsWith(yPrefix) -> ids += k.removePrefix(yPrefix)
+            }
+        }
+        val out = linkedMapOf<String, List<Int>>()
+        ids.forEach { id ->
+            val x = prefs.getInt("$xPrefix$id", Int.MIN_VALUE)
+            val y = prefs.getInt("$yPrefix$id", Int.MIN_VALUE)
+            if (x != Int.MIN_VALUE && y != Int.MIN_VALUE) {
+                out[id] = listOf(x, y)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Captures every persisted preference in `gemini_assistant_prefs` (excluding only
+     * device-local SAF URI grants & transient backup status labels, and excluding secret keys
+     * when [includeSecrets] is false).
+     */
+    fun exportRawPreferences(includeSecrets: Boolean): RawPreferencesSnapshot {
+        val strings = linkedMapOf<String, String>()
+        val booleans = linkedMapOf<String, Boolean>()
+        val ints = linkedMapOf<String, Int>()
+        val longs = linkedMapOf<String, Long>()
+        val floats = linkedMapOf<String, Float>()
+        val stringSets = linkedMapOf<String, List<String>>()
+
+        prefs.all.toSortedMap().forEach { (key, value) ->
+            if (key in DEVICE_LOCAL_TRANSIENT_KEYS) return@forEach
+            if (!includeSecrets && key in SECRET_PREF_KEYS) return@forEach
+            when (value) {
+                is String -> strings[key] = value
+                is Boolean -> booleans[key] = value
+                is Int -> ints[key] = value
+                is Long -> longs[key] = value
+                is Float -> floats[key] = value
+                is Set<*> -> stringSets[key] = value.filterIsInstance<String>().sorted()
+            }
+        }
+
+        return RawPreferencesSnapshot(
+            strings = strings,
+            booleans = booleans,
+            ints = ints,
+            longs = longs,
+            floats = floats,
+            stringSets = stringSets
+        )
+    }
+
+    /**
+     * Restores all preferences from a [RawPreferencesSnapshot], always protecting
+     * device-local SAF URI grants / device identity, skipping secret keys when [includeSecrets]
+     * is false, and optionally preserving this device's screen-specific layout (cutout pill
+     * dimensions & floating bubble sizes/positions) when migrating across different screen sizes.
+     */
+    fun importRawPreferences(
+        snapshot: RawPreferencesSnapshot,
+        includeSecrets: Boolean,
+        preserveScreenLayout: Boolean = false
+    ) {
+        val editor = prefs.edit()
+        fun allowed(key: String): Boolean =
+            key !in DEVICE_LOCAL_TRANSIENT_KEYS &&
+                (includeSecrets || key !in SECRET_PREF_KEYS) &&
+                (!preserveScreenLayout || !isScreenLayoutPrefKey(key))
+
+        snapshot.strings.forEach { (k, v) -> if (allowed(k)) editor.putString(k, v) }
+        snapshot.booleans.forEach { (k, v) -> if (allowed(k)) editor.putBoolean(k, v) }
+        snapshot.ints.forEach { (k, v) -> if (allowed(k)) editor.putInt(k, v) }
+        snapshot.longs.forEach { (k, v) -> if (allowed(k)) editor.putLong(k, v) }
+        snapshot.floats.forEach { (k, v) -> if (allowed(k)) editor.putFloat(k, v) }
+        snapshot.stringSets.forEach { (k, v) -> if (allowed(k)) editor.putStringSet(k, v.toSet()) }
+        editor.apply()
+    }
+
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const val DEFAULT_OPENAI_MODEL = "gpt-5-mini"
@@ -916,5 +1068,51 @@ class AppPreferences(context: Context) {
         private const val KEY_CUTOUT_PILL_CENTER_GAP_DP = "cutout_pill_center_gap_dp"
         private const val KEY_WEAR_COMPANION_ENABLED = "wear_companion_enabled"
         private const val KEY_WEAR_SPEAK_ON_PHONE = "wear_speak_on_phone"
+        private const val KEY_DEVICE_SYNC_NAME = "device_sync_name"
+        private const val KEY_KEEP_DEVICE_LAYOUT_ON_RESTORE = "keep_device_layout_on_restore"
+
+        fun sanitizeDeviceName(raw: String): String =
+            raw.trim()
+                .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+                .trim('_')
+                .take(32)
+
+        fun isScreenLayoutPrefKey(key: String): Boolean =
+            key == KEY_CUTOUT_PILL_WIDTH_DP ||
+                key == KEY_CUTOUT_PILL_HEIGHT_DP ||
+                key == KEY_CUTOUT_PILL_TOP_OFFSET_DP ||
+                key == KEY_CUTOUT_PILL_CENTER_GAP_DP ||
+                key.startsWith("bubble_pos_x_") ||
+                key.startsWith("bubble_pos_y_") ||
+                key.startsWith("bubble_size_dp_")
+
+        val SECRET_PREF_KEYS: Set<String> = setOf(
+            KEY_GEMINI_API_KEY,
+            KEY_OPENROUTER_API_KEY,
+            KEY_OPENAI_API_KEY,
+            KEY_XAI_API_KEY,
+            KEY_ANTHROPIC_API_KEY,
+            KEY_DEEPSEEK_API_KEY,
+            KEY_PERPLEXITY_API_KEY,
+            KEY_MISTRAL_API_KEY,
+            KEY_CUSTOM_OPENAI_KEY,
+            KEY_HUGGINGFACE_TOKEN,
+            KEY_TELEGRAM_API_ID,
+            KEY_TELEGRAM_API_HASH,
+            KEY_WEBDAV_PASSWORD
+        )
+
+        val DEVICE_LOCAL_TRANSIENT_KEYS: Set<String> = setOf(
+            KEY_DEVICE_SYNC_NAME,
+            KEY_DRIVE_MEMORY_SUBFOLDER,
+            KEY_KEEP_DEVICE_LAYOUT_ON_RESTORE,
+            KEY_SETTINGS_BACKUP_SAF_URI,
+            KEY_MEMORY_SYNC_TREE_URI,
+            KEY_MEMORY_SYNC_LINKED_FILE_URI,
+            KEY_KNOWLEDGE_FOLDER_TREE_URI,
+            KEY_LAST_SETTINGS_BACKUP_SUMMARY,
+            KEY_DRIVE_LAST_MEMORY_BACKUP_MS,
+            KEY_DRIVE_LAST_MEMORY_BACKUP_SUMMARY
+        )
     }
 }

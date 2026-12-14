@@ -968,6 +968,7 @@ private fun SettingsTab(
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
     val sectionOffsets = remember { mutableMapOf<SettingsScrollSection, Int>() }
+    val settingsRevision by app.settingsRevision.collectAsState()
     val tdError by app.tdLibManager.lastError.collectAsState()
     val wakeStatus by WakeWordForegroundService.lastStatus.collectAsState()
     val osmandFavorites by app.osmAndFavoritesRepository.favorites.collectAsState()
@@ -1007,44 +1008,44 @@ private fun SettingsTab(
     }
 
     // Trigger preferences
-    var buttonTrigger by remember { mutableStateOf(app.preferences.buttonTriggerType) }
-    var wakeWordEnabled by remember(wakeWordRunning) {
+    var buttonTrigger by remember(settingsRevision) { mutableStateOf(app.preferences.buttonTriggerType) }
+    var wakeWordEnabled by remember(wakeWordRunning, settingsRevision) {
         mutableStateOf(app.preferences.wakeWordEnabled || wakeWordRunning)
     }
-    var autoWakeOnLaunch by remember { mutableStateOf(app.preferences.autoWakeOnAppLaunch) }
-    var wakePhrases by remember { mutableStateOf(app.preferences.wakePhrasesRaw) }
-    var hapticTrigger by remember { mutableStateOf(app.preferences.triggerHapticFeedback) }
+    var autoWakeOnLaunch by remember(settingsRevision) { mutableStateOf(app.preferences.autoWakeOnAppLaunch) }
+    var wakePhrases by remember(settingsRevision) { mutableStateOf(app.preferences.wakePhrasesRaw) }
+    var hapticTrigger by remember(settingsRevision) { mutableStateOf(app.preferences.triggerHapticFeedback) }
 
     // AI provider preferences
-    var selectedProvider by remember { mutableStateOf(app.preferences.aiProvider) }
+    var selectedProvider by remember(settingsRevision) { mutableStateOf(app.preferences.aiProvider) }
 
     // Telegram preferences (moved from former Telegram bottom tab)
-    var selectedTelegramMode by remember { mutableStateOf(app.preferences.telegramMode) }
-    var telegramAutoRun by remember { mutableStateOf(app.preferences.telegramAutoRunWithoutConfirmation) }
-    var tdApiIdText by remember {
+    var selectedTelegramMode by remember(settingsRevision) { mutableStateOf(app.preferences.telegramMode) }
+    var telegramAutoRun by remember(settingsRevision) { mutableStateOf(app.preferences.telegramAutoRunWithoutConfirmation) }
+    var tdApiIdText by remember(settingsRevision) {
         mutableStateOf(app.preferences.telegramApiId.takeIf { it > 0 }?.toString().orEmpty())
     }
-    var tdApiHashText by remember { mutableStateOf(app.preferences.telegramApiHash) }
+    var tdApiHashText by remember(settingsRevision) { mutableStateOf(app.preferences.telegramApiHash) }
     var phoneText by remember { mutableStateOf("") }
     var codeText by remember { mutableStateOf("") }
     var passwordText by remember { mutableStateOf("") }
     var telegramNotice by remember { mutableStateOf<String?>(null) }
 
     // Tasker & Porter preferences
-    var taskerEnabled by remember { mutableStateOf(app.preferences.taskerEnabled) }
-    var taskerAutoRun by remember { mutableStateOf(app.preferences.taskerAutoRunWithoutConfirmation) }
+    var taskerEnabled by remember(settingsRevision) { mutableStateOf(app.preferences.taskerEnabled) }
+    var taskerAutoRun by remember(settingsRevision) { mutableStateOf(app.preferences.taskerAutoRunWithoutConfirmation) }
     var discoveredTaskerTasks by remember { mutableStateOf<List<TaskerTaskInfo>>(emptyList()) }
     var taskerNotice by remember { mutableStateOf<String?>(null) }
 
-    var porterEnabled by remember { mutableStateOf(app.preferences.porterEnabled) }
-    var porterAutoRun by remember { mutableStateOf(app.preferences.porterAutoRunWithoutConfirmation) }
+    var porterEnabled by remember(settingsRevision) { mutableStateOf(app.preferences.porterEnabled) }
+    var porterAutoRun by remember(settingsRevision) { mutableStateOf(app.preferences.porterAutoRunWithoutConfirmation) }
     var porterNotice by remember { mutableStateOf<String?>(null) }
 
     // OsmAnd & Voice preferences
-    var selectedProfile by remember { mutableStateOf(app.preferences.osmandDefaultProfile) }
-    var osmandAutoRun by remember { mutableStateOf(app.preferences.osmandAutoRunWithoutConfirmation) }
-    var speakResponses by remember { mutableStateOf(app.preferences.speakResponses) }
-    var autoListenConfirm by remember { mutableStateOf(app.preferences.autoListenForConfirmation) }
+    var selectedProfile by remember(settingsRevision) { mutableStateOf(app.preferences.osmandDefaultProfile) }
+    var osmandAutoRun by remember(settingsRevision) { mutableStateOf(app.preferences.osmandAutoRunWithoutConfirmation) }
+    var speakResponses by remember(settingsRevision) { mutableStateOf(app.preferences.speakResponses) }
+    var autoListenConfirm by remember(settingsRevision) { mutableStateOf(app.preferences.autoListenForConfirmation) }
     var feedback by remember { mutableStateOf<String?>(null) }
 
     val profiles = listOf("car", "pedestrian", "bicycle", "hiking", "motorcycle", "truck")
@@ -1083,7 +1084,9 @@ private fun SettingsTab(
         }
 
         // Appearance: Theme Mode, OLED Black & Custom Accent Color Picker
-        AppearanceAndThemeCard(app = app)
+        androidx.compose.runtime.key(settingsRevision) {
+            AppearanceAndThemeCard(app = app)
+        }
 
         // 2. Default Digital Assistant, Google DSP & Triggers (Button & Voice)
         Card(
@@ -1326,13 +1329,15 @@ private fun SettingsTab(
                 sectionOffsets[SettingsScrollSection.GESTURES_BUBBLES] = it.positionInParent().y.toInt()
             }
         ) {
-            HandGesturesAndFloatingBubblesCard(
-                app = app,
-                onToggleHandGestures = onToggleHandGestures,
-                onSelectGesturePowerMode = onSelectGesturePowerMode,
-                onToggleFloatingBubbles = onToggleFloatingBubbles,
-                onOpenHelpTopic = onOpenHelpTopic
-            )
+            androidx.compose.runtime.key(settingsRevision) {
+                HandGesturesAndFloatingBubblesCard(
+                    app = app,
+                    onToggleHandGestures = onToggleHandGestures,
+                    onSelectGesturePowerMode = onSelectGesturePowerMode,
+                    onToggleFloatingBubbles = onToggleFloatingBubbles,
+                    onOpenHelpTopic = onOpenHelpTopic
+                )
+            }
         }
 
         // 3. AI Provider Card (Gemini, ChatGPT, Grok, Claude, OpenRouter, DeepSeek, Perplexity, Mistral, Custom/Ollama, Gemini Nano, Offline)
@@ -1377,24 +1382,30 @@ private fun SettingsTab(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                AiProviderConfigBody(
-                    app = app,
-                    provider = selectedProvider
-                )
+                androidx.compose.runtime.key(settingsRevision) {
+                    AiProviderConfigBody(
+                        app = app,
+                        provider = selectedProvider
+                    )
+                }
             }
         }
 
         // 3B. Onboard AI Learning & Memory Database + Everyday Google Drive Sync (Separate from Settings Backup)
-        AiLearningMemoryAndDriveCard(
-            app = app,
-            onOpenHelpTopic = onOpenHelpTopic
-        )
+        androidx.compose.runtime.key(settingsRevision) {
+            AiLearningMemoryAndDriveCard(
+                app = app,
+                onOpenHelpTopic = onOpenHelpTopic
+            )
+        }
 
         // 3B2. Controlled AI Capabilities & Knowledge/ Subfolder (Local + Sync Folder + Memory DB Injection)
-        ControlledKnowledgeBaseCard(
-            app = app,
-            onOpenHelpTopic = onOpenHelpTopic
-        )
+        androidx.compose.runtime.key(settingsRevision) {
+            ControlledKnowledgeBaseCard(
+                app = app,
+                onOpenHelpTopic = onOpenHelpTopic
+            )
+        }
 
         // 3C. Settings & App Configuration Backup / Restore (Local, Drive, Nextcloud, MEGA)
         SettingsBackupAndRestoreCard(
@@ -2431,12 +2442,12 @@ private fun SettingsTab(
 
         // 8. Voice, TTS & Conversation Timing Preferences
         val availableVoices by app.ttsManager.availableVoices.collectAsState()
-        var ttsRate by remember { mutableFloatStateOf(app.preferences.ttsSpeechRate) }
-        var ttsPitch by remember { mutableFloatStateOf(app.preferences.ttsPitch) }
-        var selectedVoiceName by remember { mutableStateOf(app.preferences.ttsVoiceName) }
+        var ttsRate by remember(settingsRevision) { mutableFloatStateOf(app.preferences.ttsSpeechRate) }
+        var ttsPitch by remember(settingsRevision) { mutableFloatStateOf(app.preferences.ttsPitch) }
+        var selectedVoiceName by remember(settingsRevision) { mutableStateOf(app.preferences.ttsVoiceName) }
         var showAllVoiceLanguages by remember { mutableStateOf(false) }
-        var convModeEnabled by remember { mutableStateOf(app.preferences.conversationModeEnabled) }
-        var convTimeoutSec by remember { mutableIntStateOf(app.preferences.conversationFollowUpTimeoutSec) }
+        var convModeEnabled by remember(settingsRevision) { mutableStateOf(app.preferences.conversationModeEnabled) }
+        var convTimeoutSec by remember(settingsRevision) { mutableIntStateOf(app.preferences.conversationFollowUpTimeoutSec) }
 
         val displayedVoices = remember(availableVoices, showAllVoiceLanguages) {
             val filtered = if (showAllVoiceLanguages) {
@@ -2671,7 +2682,7 @@ private fun SettingsTab(
                     )
                 }
 
-                var askDisambiguation by remember { mutableStateOf(app.preferences.askDisambiguationEnabled) }
+                var askDisambiguation by remember(settingsRevision) { mutableStateOf(app.preferences.askDisambiguationEnabled) }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -2697,10 +2708,12 @@ private fun SettingsTab(
         }
 
         // 8b. Pixel Watch 3 / Wear OS Zero-Sideload Bridge
-        WearCompanionCard(
-            app = app,
-            onOpenHelpTopic = onOpenHelpTopic
-        )
+        androidx.compose.runtime.key(settingsRevision) {
+            WearCompanionCard(
+                app = app,
+                onOpenHelpTopic = onOpenHelpTopic
+            )
+        }
 
         // 9. Built-In Error Log & Bug Report System
         Box(
@@ -2720,7 +2733,7 @@ private fun SettingsTab(
         }
 
         // 10. App Updates via GitHub Releases
-        var githubRepo by remember { mutableStateOf(app.preferences.githubRepo) }
+        var githubRepo by remember(settingsRevision) { mutableStateOf(app.preferences.githubRepo) }
         var isCheckingUpdate by remember { mutableStateOf(false) }
         var updateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
 

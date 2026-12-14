@@ -68,8 +68,11 @@ fun AppsTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val porterState by app.porterController.uiState.collectAsState()
+    val settingsRevision by app.settingsRevision.collectAsState()
 
-    var installedApps by remember { mutableStateOf(app.installedAppsRepository.loadInstalledApps()) }
+    var installedApps by remember(settingsRevision) {
+        mutableStateOf(app.installedAppsRepository.loadInstalledApps())
+    }
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(AppListFilter.ALL) }
     var expandedPackage by remember { mutableStateOf<String?>(null) }

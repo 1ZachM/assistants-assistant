@@ -100,6 +100,34 @@ class DriveMemorySyncManager(
     suspend fun backupDatabase(subfolder: String = ""): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val (folderId, displayPath) = resolveTargetFolder(subfolder)
+
+            // Look up existing rolling assistant_memory_latest.db first so we can auto-merge
+            // remote facts from other devices BEFORE uploading (eliminates last-writer-wins data loss).
+            val existingLatest = driveService.files().list()
+                .setQ("'$folderId' in parents and name = '$LATEST_DB_NAME' and trashed = false")
+                .setFields("files(id)")
+                .execute()
+                .files
+
+            var preMerged = false
+            if (!existingLatest.isNullOrEmpty() && memoryRepository != null) {
+                val remoteTemp = File(context.cacheDir, "drive_premerge_download.db")
+                try {
+                    FileOutputStream(remoteTemp).use { out ->
+                        driveService.files().get(existingLatest.first().id).executeMediaAndDownloadTo(out)
+                        out.flush()
+                    }
+                    if (MemoryRepository.isValidSqliteFile(remoteTemp)) {
+                        val merged = memoryRepository.mergeFromExternalDbFile(remoteTemp)
+                        if (merged.isSuccess) preMerged = true
+                    }
+                } catch (_: Exception) {
+                    // Never block local upload if remote pre-merge file is empty/corrupt
+                } finally {
+                    runCatching { remoteTemp.delete() }
+                }
+            }
+
             // Touch Room once so the .db file exists even if empty
             MemoryDatabase.getInstance(context).memoryDao().count()
             val dbFile = context.getDatabasePath(MemoryDatabase.DB_NAME)
@@ -112,14 +140,8 @@ class DriveMemorySyncManager(
                 val tempCopy = File(context.cacheDir, "upload_snapshot.db")
                 dbFile.copyTo(tempCopy, overwrite = true)
 
-                // 1. Update or create rolling 'assistant_memory_latest.db'
+                // 1. Update or create rolling 'assistant_memory_latest.db' with merged union
                 val latestContent = FileContent(SQLITE_MIME, tempCopy)
-                val existingLatest = driveService.files().list()
-                    .setQ("'$folderId' in parents and name = '$LATEST_DB_NAME' and trashed = false")
-                    .setFields("files(id)")
-                    .execute()
-                    .files
-
                 if (!existingLatest.isNullOrEmpty()) {
                     driveService.files().update(existingLatest.first().id, null, latestContent).execute()
                 } else {
@@ -130,9 +152,12 @@ class DriveMemorySyncManager(
                     driveService.files().create(latestMeta, latestContent).execute()
                 }
 
-                // 2. Also save a timestamped archive snapshot
+                // 2. Also save a device-tagged timestamped archive snapshot
+                val deviceTag = preferences?.effectiveDeviceSyncName()
+                    ?: AppPreferences.sanitizeDeviceName(runCatching { Build.MODEL }.getOrNull().orEmpty())
+                        .ifEmpty { "AndroidDevice" }
                 val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                val archiveName = "assistant_memory_$stamp.db"
+                val archiveName = "assistant_memory_${deviceTag}_$stamp.db"
                 val archiveContent = FileContent(SQLITE_MIME, tempCopy)
                 val snapshotMeta = DriveFile().apply {
                     name = archiveName
@@ -141,7 +166,8 @@ class DriveMemorySyncManager(
                 driveService.files().create(snapshotMeta, archiveContent).execute()
                 tempCopy.delete()
 
-                val summary = "Backed up to $displayPath ($LATEST_DB_NAME + $archiveName)"
+                val mergeNote = if (preMerged) " (auto-merged remote facts first)" else ""
+                val summary = "Backed up to $displayPath ($LATEST_DB_NAME + $archiveName)$mergeNote"
                 preferences?.let { prefs ->
                     prefs.driveLastMemoryBackupMs = System.currentTimeMillis()
                     prefs.driveLastMemoryBackupSummary = summary

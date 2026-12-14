@@ -110,6 +110,11 @@ class FolderMemorySyncManager(
     /**
      * Backs up `assistant_memory.db` cleanly (closing Room TRUNCATE journal first) to the
      * configured Linked Folder and/or Linked Google Drive file.
+     *
+     * Multi-device conflict protection:
+     * Before uploading, if a valid `assistant_memory_latest.db` already exists in the shared
+     * folder or linked Drive file, its facts are automatically merged into local Room first
+     * so 2+ devices sharing the same folder combine learned facts instead of overwriting each other.
      */
     suspend fun backupNow(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -119,7 +124,29 @@ class FolderMemorySyncManager(
                 "Pick a Sync Folder or Link a Google Drive File first."
             }
 
-            // Ensure Room DB file exists on disk
+            // 1. Multi-device auto-merge BEFORE upload so Device A & Device B combine facts
+            var preMergedNotes = 0
+            if (linkedFileStr.isNotBlank()) {
+                val targetUri = Uri.parse(linkedFileStr)
+                val mergeRes = runCatching {
+                    memoryRepository.importLocalDbFromUri(targetUri, mergeOnly = true)
+                }.getOrNull()
+                if (mergeRes?.isSuccess == true) preMergedNotes++
+            }
+            if (treeStr.isNotBlank()) {
+                val treeUri = Uri.parse(treeStr)
+                val rootDir = DocumentFile.fromTreeUri(context, treeUri)
+                val targetDir = rootDir?.let { resolveOrCreateSubfolder(it, preferences.driveMemorySubfolder) }
+                val existingLatest = targetDir?.findFile(DriveMemorySyncManager.LATEST_DB_NAME)
+                if (existingLatest != null && existingLatest.length() > 0L) {
+                    val mergeRes = runCatching {
+                        memoryRepository.importLocalDbFromUri(existingLatest.uri, mergeOnly = true)
+                    }.getOrNull()
+                    if (mergeRes?.isSuccess == true) preMergedNotes++
+                }
+            }
+
+            // 2. Ensure Room DB file exists on disk and snapshot atomically with TRUNCATE journal
             MemoryDatabase.getInstance(context).memoryDao().count()
             val dbFile = context.getDatabasePath(MemoryDatabase.DB_NAME)
             require(dbFile.exists()) { "Local memory database does not exist yet." }
@@ -134,6 +161,7 @@ class FolderMemorySyncManager(
 
             try {
                 val outcomes = mutableListOf<String>()
+                val deviceTag = preferences.effectiveDeviceSyncName()
 
                 if (linkedFileStr.isNotBlank()) {
                     val targetUri = Uri.parse(linkedFileStr)
@@ -148,15 +176,15 @@ class FolderMemorySyncManager(
                         ?: throw IllegalStateException("Saved sync folder is no longer accessible. Tap 'Choose Sync Folder' again.")
                     val targetDir = resolveOrCreateSubfolder(rootDir, preferences.driveMemorySubfolder)
 
-                    // 1. Update rolling assistant_memory_latest.db
+                    // Update rolling assistant_memory_latest.db with the merged union
                     val latestDoc = targetDir.findFile(DriveMemorySyncManager.LATEST_DB_NAME)
                         ?: targetDir.createFile(SQLITE_MIME, DriveMemorySyncManager.LATEST_DB_NAME)
                         ?: throw IllegalStateException("Could not create ${DriveMemorySyncManager.LATEST_DB_NAME} in sync folder.")
                     writeFileToUri(tempCopy, latestDoc.uri)
 
-                    // 2. Save timestamped archive snapshot
+                    // Save device-tagged timestamped archive snapshot (zero collision across devices)
                     val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                    val archiveName = "assistant_memory_$stamp.db"
+                    val archiveName = "assistant_memory_${deviceTag}_$stamp.db"
                     val archiveDoc = targetDir.createFile(SQLITE_MIME, archiveName)
                     if (archiveDoc != null) {
                         writeFileToUri(tempCopy, archiveDoc.uri)
@@ -166,7 +194,8 @@ class FolderMemorySyncManager(
                     outcomes += "Saved to $folderName/ (${DriveMemorySyncManager.LATEST_DB_NAME} + $archiveName)"
                 }
 
-                val summary = outcomes.joinToString(" · ")
+                val mergeNote = if (preMergedNotes > 0) " (auto-merged remote facts first)" else ""
+                val summary = outcomes.joinToString(" · ") + mergeNote
                 preferences.driveLastMemoryBackupMs = System.currentTimeMillis()
                 preferences.driveLastMemoryBackupSummary = summary
                 AppLogger.info("MemorySync", summary)
