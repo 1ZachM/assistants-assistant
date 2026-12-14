@@ -514,16 +514,80 @@ class AppPreferences internal constructor(
         get() = prefs.getBoolean(KEY_GESTURE_GLOVES_MODE, false)
         set(value) = prefs.edit().putBoolean(KEY_GESTURE_GLOVES_MODE, value).apply()
 
-    /** 0.0f = Off, 1.0f = Maximum motorcycle vibration damping. */
+    /** 0.0f = Off, 1.0f = Rough V-Twin, 1.45f = Motorcycle Off-Road, 2.0f = Extreme Off-Road / Whoops. */
     var gestureVibrationDamping: Float
-        get() = prefs.getFloat(KEY_GESTURE_VIBRATION_DAMPING, DEFAULT_VIBRATION_DAMPING).coerceIn(0.0f, 1.0f)
-        set(value) = prefs.edit().putFloat(KEY_GESTURE_VIBRATION_DAMPING, value.coerceIn(0.0f, 1.0f)).apply()
+        get() = prefs.getFloat(KEY_GESTURE_VIBRATION_DAMPING, DEFAULT_VIBRATION_DAMPING)
+            .coerceIn(0.0f, com.assistant.gemini.gesture.RidingGestureProfile.MAX_VIBRATION_DAMPING)
+        set(value) = prefs.edit().putFloat(
+            KEY_GESTURE_VIBRATION_DAMPING,
+            value.coerceIn(0.0f, com.assistant.gemini.gesture.RidingGestureProfile.MAX_VIBRATION_DAMPING)
+        ).apply()
+
+    var gestureViolentAutoPauseEnabled: Boolean
+        get() = prefs.getBoolean(KEY_GESTURE_VIOLENT_AUTO_PAUSE, true)
+        set(value) = prefs.edit().putBoolean(KEY_GESTURE_VIOLENT_AUTO_PAUSE, value).apply()
+
+    var gestureViolentGyroThresholdDegS: Float
+        get() = prefs.getFloat(
+            KEY_GESTURE_VIOLENT_GYRO_DEG_S,
+            com.assistant.gemini.gesture.RidingGestureProfile.DEFAULT_VIOLENT_GYRO_DEG_S
+        ).coerceIn(
+            com.assistant.gemini.gesture.RidingGestureProfile.MIN_VIOLENT_GYRO_DEG_S,
+            com.assistant.gemini.gesture.RidingGestureProfile.MAX_VIOLENT_GYRO_DEG_S
+        )
+        set(value) = prefs.edit().putFloat(
+            KEY_GESTURE_VIOLENT_GYRO_DEG_S,
+            value.coerceIn(
+                com.assistant.gemini.gesture.RidingGestureProfile.MIN_VIOLENT_GYRO_DEG_S,
+                com.assistant.gemini.gesture.RidingGestureProfile.MAX_VIOLENT_GYRO_DEG_S
+            )
+        ).apply()
+
+    var gestureViolentShockThresholdG: Float
+        get() = prefs.getFloat(
+            KEY_GESTURE_VIOLENT_SHOCK_G,
+            com.assistant.gemini.gesture.RidingGestureProfile.DEFAULT_VIOLENT_SHOCK_G
+        ).coerceIn(
+            com.assistant.gemini.gesture.RidingGestureProfile.MIN_VIOLENT_SHOCK_G,
+            com.assistant.gemini.gesture.RidingGestureProfile.MAX_VIOLENT_SHOCK_G
+        )
+        set(value) = prefs.edit().putFloat(
+            KEY_GESTURE_VIOLENT_SHOCK_G,
+            value.coerceIn(
+                com.assistant.gemini.gesture.RidingGestureProfile.MIN_VIOLENT_SHOCK_G,
+                com.assistant.gemini.gesture.RidingGestureProfile.MAX_VIOLENT_SHOCK_G
+            )
+        ).apply()
+
+    var gestureViolentResumeDelaySec: Float
+        get() = prefs.getFloat(
+            KEY_GESTURE_VIOLENT_RESUME_SEC,
+            com.assistant.gemini.gesture.RidingGestureProfile.DEFAULT_VIOLENT_RESUME_SEC
+        ).coerceIn(
+            com.assistant.gemini.gesture.RidingGestureProfile.MIN_VIOLENT_RESUME_SEC,
+            com.assistant.gemini.gesture.RidingGestureProfile.MAX_VIOLENT_RESUME_SEC
+        )
+        set(value) = prefs.edit().putFloat(
+            KEY_GESTURE_VIOLENT_RESUME_SEC,
+            value.coerceIn(
+                com.assistant.gemini.gesture.RidingGestureProfile.MIN_VIOLENT_RESUME_SEC,
+                com.assistant.gemini.gesture.RidingGestureProfile.MAX_VIOLENT_RESUME_SEC
+            )
+        ).apply()
+
+    var gestureLastOffRoadCalibrationSummary: String
+        get() = prefs.getString(KEY_GESTURE_OFFROAD_CALIB_SUMMARY, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_GESTURE_OFFROAD_CALIB_SUMMARY, value).apply()
 
     fun currentRidingGestureProfile(): com.assistant.gemini.gesture.RidingGestureProfile =
         com.assistant.gemini.gesture.RidingGestureProfile(
             helmetMode = gestureHelmetMode,
             glovesMode = gestureGlovesMode,
-            vibrationDamping = gestureVibrationDamping
+            vibrationDamping = gestureVibrationDamping,
+            violentMotionAutoPauseEnabled = gestureViolentAutoPauseEnabled,
+            violentGyroThresholdDegPerSec = gestureViolentGyroThresholdDegS,
+            violentShockThresholdG = gestureViolentShockThresholdG,
+            violentMotionResumeDelaySec = gestureViolentResumeDelaySec
         )
 
     // --- Low-Battery Auto-Shutoff (Battery Guard) ---
@@ -1114,7 +1178,13 @@ class AppPreferences internal constructor(
         private const val KEY_GESTURE_HELMET_MODE = "gesture_helmet_mode"
         private const val KEY_GESTURE_GLOVES_MODE = "gesture_gloves_mode"
         private const val KEY_GESTURE_VIBRATION_DAMPING = "gesture_vibration_damping"
+        private const val KEY_GESTURE_VIOLENT_AUTO_PAUSE = "gesture_violent_auto_pause"
+        private const val KEY_GESTURE_VIOLENT_GYRO_DEG_S = "gesture_violent_gyro_deg_s"
+        private const val KEY_GESTURE_VIOLENT_SHOCK_G = "gesture_violent_shock_g"
+        private const val KEY_GESTURE_VIOLENT_RESUME_SEC = "gesture_violent_resume_sec"
+        private const val KEY_GESTURE_OFFROAD_CALIB_SUMMARY = "gesture_offroad_calib_summary"
         const val DEFAULT_VIBRATION_DAMPING = 0.0f
+        val VIOLENT_RESUME_PRESETS_SEC = listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 5.0f)
         private const val KEY_BATTERY_GUARD_ENABLED = "battery_guard_enabled"
         private const val KEY_BATTERY_GUARD_THRESHOLD_PCT = "battery_guard_threshold_pct"
         private const val KEY_BATTERY_GUARD_RESUME_ON_CHARGE = "battery_guard_resume_on_charge"

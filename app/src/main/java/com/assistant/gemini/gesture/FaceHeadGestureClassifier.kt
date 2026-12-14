@@ -93,14 +93,15 @@ class FaceHeadGestureClassifier(
         val profile = ridingProfile
         val damping = profile.clampedDamping
 
-        // 1. 3-sample median filter to reject single-frame pothole / handlebar bump spikes
+        // 1. 3-sample (street) or 5-sample (off-road >110%) median filter to reject pothole/whoop spikes
         val spikeFilteredYaw: Float
         val spikeFilteredPitch: Float
         if (damping > 0.05f) {
+            val medianWin = if (damping >= 1.10f) 5 else 3
             rawYawHistory.addLast(yawDeg)
             rawPitchHistory.addLast(pitchDeg)
-            while (rawYawHistory.size > 3) rawYawHistory.removeFirst()
-            while (rawPitchHistory.size > 3) rawPitchHistory.removeFirst()
+            while (rawYawHistory.size > medianWin) rawYawHistory.removeFirst()
+            while (rawPitchHistory.size > medianWin) rawPitchHistory.removeFirst()
             spikeFilteredYaw = medianOf(rawYawHistory)
             spikeFilteredPitch = medianOf(rawPitchHistory)
         } else {
@@ -108,34 +109,34 @@ class FaceHeadGestureClassifier(
             spikeFilteredPitch = pitchDeg
         }
 
-        // 2. EMA low-pass smoothing to filter high-frequency engine/handlebar vibration
-        val alpha = (1.0f - 0.62f * damping).coerceIn(0.30f, 1.0f)
+        // 2. EMA low-pass smoothing to filter high-frequency engine/handlebar & off-road chatter
+        val alpha = (1.0f - 0.42f * damping).coerceIn(0.18f, 1.0f)
         val filteredYaw = emaYaw?.let { prev -> prev + alpha * (spikeFilteredYaw - prev) } ?: spikeFilteredYaw
         val filteredPitch = emaPitch?.let { prev -> prev + alpha * (spikeFilteredPitch - prev) } ?: spikeFilteredPitch
         emaYaw = filteredYaw
         emaPitch = filteredPitch
 
-        // Helmet inertia + vibration damping slightly extend temporal window
+        // Helmet inertia + off-road vibration damping extend temporal window
         val effectiveWindowMs = windowMs +
             (if (profile.helmetMode) 350L else 0L) +
-            (damping * 450f).toLong()
+            (damping * 360f).toLong().coerceAtMost(750L)
 
         while (samples.isNotEmpty() && timestampMs - samples.first().timestampMs > effectiveWindowMs) {
             samples.removeFirst()
         }
         samples.addLast(PoseSample(timestampMs, filteredYaw, filteredPitch))
 
-        val minSamples = 4 + (damping * 3f).toInt()
+        val minSamples = (4 + (damping * 2.2f).toInt()).coerceIn(4, 9)
         if (samples.size < minSamples) return null
 
         val sens = sensitivity
-        val dampingScale = 1.0f + 0.55f * damping
+        val dampingScale = 1.0f + 0.48f * damping
         // Full-face helmets have slightly smaller detectable Euler range before chin bar occludes face
         val helmetRelax = if (profile.helmetMode) 0.85f else 1.0f
-        val effectiveYawSpan = (minYawSpanDeg * dampingScale * helmetRelax / sens).coerceIn(7f, 52f)
-        val effectivePitchSpan = (minPitchSpanDeg * dampingScale * helmetRelax / sens).coerceIn(6f, 44f)
-        val effectiveYawStep = (4.5f * dampingScale * helmetRelax / sens).coerceIn(2.0f, 15f)
-        val effectivePitchStep = (3.5f * dampingScale * helmetRelax / sens).coerceIn(1.5f, 12f)
+        val effectiveYawSpan = (minYawSpanDeg * dampingScale * helmetRelax / sens).coerceIn(7f, 64f)
+        val effectivePitchSpan = (minPitchSpanDeg * dampingScale * helmetRelax / sens).coerceIn(6f, 54f)
+        val effectiveYawStep = (4.5f * dampingScale * helmetRelax / sens).coerceIn(2.0f, 18f)
+        val effectivePitchStep = (3.5f * dampingScale * helmetRelax / sens).coerceIn(1.5f, 15f)
 
         val yaws = samples.map { it.yawDeg }
         val pitches = samples.map { it.pitchDeg }
@@ -193,7 +194,7 @@ class FaceHeadGestureClassifier(
 
         val damping = profile.clampedDamping
         val sens = sensitivity
-        val diffThreshold = ((24f + damping * 24f) / sens).toInt().coerceIn(14, 70)
+        val diffThreshold = ((24f + damping * 22f) / sens).toInt().coerceIn(14, 92)
 
         val roiX0 = (width * 0.22f).toInt()
         val roiX1 = (width * 0.78f).toInt().coerceAtLeast(roiX0 + 1)
@@ -231,13 +232,15 @@ class FaceHeadGestureClassifier(
         val roiRatio = roiChanged.toFloat() / roiTotal.toFloat()
         val borderRatio = if (borderTotal > 0) borderChanged.toFloat() / borderTotal.toFloat() else 0f
 
-        // Reject whole-frame handlebar vibration (when border vibrates nearly as much as helmet ROI)
-        if (damping > 0.15f && borderRatio > 0.35f && roiRatio < borderRatio * 1.4f) {
+        // Reject whole-frame handlebar vibration (stricter under off-road damping)
+        val borderCutoff = (0.38f - 0.10f * damping).coerceIn(0.18f, 0.38f)
+        val roiLeadFactor = 1.35f + 0.20f * damping
+        if (damping > 0.15f && borderRatio > borderCutoff && roiRatio < borderRatio * roiLeadFactor) {
             return null
         }
 
-        val minRoiActive = (0.07f * (1f + 0.4f * damping) / sens).coerceIn(0.04f, 0.24f)
-        val effectiveWindowMs = windowMs + 450L + (damping * 350f).toLong()
+        val minRoiActive = (0.07f * (1f + 0.35f * damping) / sens).coerceIn(0.04f, 0.30f)
+        val effectiveWindowMs = windowMs + 450L + (damping * 280f).toLong().coerceAtMost(600L)
         while (helmetSamples.isNotEmpty() && timestampMs - helmetSamples.first().timestampMs > effectiveWindowMs) {
             helmetSamples.removeFirst()
         }
@@ -248,22 +251,22 @@ class FaceHeadGestureClassifier(
         val rawCx = (sumX.toFloat() / roiChanged.toFloat()) / roiW
         val rawCy = (sumY.toFloat() / roiChanged.toFloat()) / roiH
 
-        val alpha = (1.0f - 0.55f * damping).coerceIn(0.32f, 1.0f)
+        val alpha = (1.0f - 0.38f * damping).coerceIn(0.22f, 1.0f)
         val smoothX = helmetEmaX?.let { it + alpha * (rawCx - it) } ?: rawCx
         val smoothY = helmetEmaY?.let { it + alpha * (rawCy - it) } ?: rawCy
         helmetEmaX = smoothX
         helmetEmaY = smoothY
 
         helmetSamples.addLast(HelmetCentroidSample(timestampMs, smoothX, smoothY))
-        val minFrames = 5 + (damping * 3f).toInt()
+        val minFrames = (5 + (damping * 2.2f).toInt()).coerceIn(5, 10)
         if (helmetSamples.size < minFrames) return null
 
         val xs = helmetSamples.map { it.cx }
         val ys = helmetSamples.map { it.cy }
         val spanX = (xs.maxOrNull() ?: 0f) - (xs.minOrNull() ?: 0f)
         val spanY = (ys.maxOrNull() ?: 0f) - (ys.minOrNull() ?: 0f)
-        val requiredSpan = ((0.22f + 0.10f * damping) / sens).coerceIn(0.12f, 0.45f)
-        val minStep = (requiredSpan * 0.38f).coerceIn(0.04f, 0.16f)
+        val requiredSpan = ((0.22f + 0.08f * damping) / sens).coerceIn(0.12f, 0.52f)
+        val minStep = (requiredSpan * 0.38f).coerceIn(0.04f, 0.18f)
 
         val xRev = countDirectionReversals(xs, minStepDeg = minStep)
         val yRev = countDirectionReversals(ys, minStepDeg = minStep)
@@ -283,11 +286,10 @@ class FaceHeadGestureClassifier(
     }
 
     private fun medianOf(deque: ArrayDeque<Float>): Float {
+        if (deque.isEmpty()) return 0f
         if (deque.size < 3) return deque.last()
-        val a = deque[0]
-        val b = deque[1]
-        val c = deque[2]
-        return maxOf(minOf(a, b), minOf(maxOf(a, b), c))
+        val sorted = deque.sorted()
+        return sorted[sorted.size / 2]
     }
 
     private fun countDirectionReversals(values: List<Float>, minStepDeg: Float): Int {

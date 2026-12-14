@@ -14,6 +14,10 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.ImageFormat
 import android.graphics.Matrix
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
@@ -61,16 +65,23 @@ data class HandGestureUiState(
     val fastChargerStatus: FastChargerStatus = FastChargerStatus(),
     val statusMessage: String = "Off",
     val lastGestureLabel: String = "",
-    val handLandmarkerActive: Boolean = false
+    val handLandmarkerActive: Boolean = false,
+    val isViolentMotionPaused: Boolean = false,
+    val violentPauseReason: String = "",
+    val violentResumeCountdownSec: Float = 0f,
+    val liveGyroDegPerSec: Float = 0f,
+    val liveShockG: Float = 0f
 )
 
 /**
  * Front-facing Camera2 Vision Gesture Service supporting:
- * - **Head Nod Up/Down** → Answer AI "Yes" (ML Kit Face Detection, bundled offline)
- * - **Head Shake Side-to-Side** → Answer AI "No" (ML Kit Face Detection, bundled offline)
+ * - **Head Nod Up/Down** → Answer AI "Yes" (ML Kit Face Detection + Helmet Optical-Flow Fallback)
+ * - **Head Shake Side-to-Side** → Answer AI "No" (ML Kit Face Detection + Helmet Optical-Flow Fallback)
  * - **1-Finger Nose Touch ("Boop")** → Configurable action (default: Shhh! Privacy Mute / Stop AI)
  * - **1–5 Fingers Held Up** → Configurable commands or numbered answers (MediaPipe Hand Landmarker)
  * - **Wave & Directional Swipes** → Optical-flow hand motion control
+ * - **IMU Gyro + Shock Auto-Cancel Guard** → Instantly cancels & pauses gestures during violent
+ *   off-road motorcycle jolts and auto-resumes after the configured calm interval.
  *
  * Respects user-selected [GesturePowerMode]: Fast Charging Only, Slow + Fast Charging, or No Charging Needed.
  */
@@ -83,6 +94,67 @@ class HandGestureCameraService : Service() {
     private val headClassifier = FaceHeadGestureClassifier()
     private val fingerClassifier = FingerCountAndNoseClassifier()
     private val customGestureMatcher = CustomGestureMatcher()
+    private val rideMotionGuard = RideMotionGuard()
+
+    private var sensorManager: SensorManager? = null
+    private var imuRegistered = false
+    @Volatile private var latestGyroDegS: Float = 0f
+    @Volatile private var latestShockG: Float = 0f
+    @Volatile private var lastImuUiUpdateMs: Long = 0L
+
+    private val imuListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            val now = System.currentTimeMillis()
+            when (event.sensor.type) {
+                Sensor.TYPE_GYROSCOPE -> {
+                    latestGyroDegS = rideMotionGuard.gyroRadPerSecToDegPerSec(
+                        event.values[0], event.values[1], event.values[2]
+                    )
+                }
+
+                Sensor.TYPE_LINEAR_ACCELERATION -> {
+                    latestShockG = rideMotionGuard.linearAccelMps2ToG(
+                        event.values[0], event.values[1], event.values[2]
+                    )
+                }
+
+                Sensor.TYPE_ACCELEROMETER -> {
+                    latestShockG = rideMotionGuard.rawAccelMps2ToLinearG(
+                        event.values[0], event.values[1], event.values[2]
+                    )
+                }
+            }
+
+            val guardStatus = rideMotionGuard.evaluateSample(
+                gyroDegPerSec = latestGyroDegS,
+                shockG = latestShockG,
+                timestampMs = now,
+                profile = _ridingProfile.value
+            )
+            if (guardStatus.justEnteredPause) {
+                motionClassifier.reset()
+                headClassifier.reset()
+                fingerClassifier.reset()
+                customGestureMatcher.reset()
+                AppLogger.info(
+                    "HandGesture",
+                    "IMU auto-paused gestures (${guardStatus.pauseReason}; resume in ${guardStatus.remainingResumeSec}s)."
+                )
+            }
+            if (guardStatus.justEnteredPause || guardStatus.justResumed || now - lastImuUiUpdateMs >= 250L) {
+                lastImuUiUpdateMs = now
+                _state.value = _state.value.copy(
+                    isViolentMotionPaused = guardStatus.isPaused,
+                    violentPauseReason = guardStatus.pauseReason,
+                    violentResumeCountdownSec = guardStatus.remainingResumeSec,
+                    liveGyroDegPerSec = guardStatus.liveGyroDegPerSec,
+                    liveShockG = guardStatus.liveShockG
+                )
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
 
     private var faceDetector: FaceDetector? = null
     private var handLandmarker: HandLandmarker? = null
@@ -108,6 +180,7 @@ class HandGestureCameraService : Service() {
         super.onCreate()
         ensureNotificationChannel()
         chargerMonitor = FastChargerMonitor(applicationContext)
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val initialProfile = (application as? AssistantApp)?.preferences?.currentRidingGestureProfile()
             ?: RidingGestureProfile()
         _ridingProfile.value = initialProfile
@@ -290,6 +363,7 @@ class HandGestureCameraService : Service() {
     }
 
     override fun onDestroy() {
+        stopImuGuard()
         closeFrontCamera()
         stopCameraThread()
         runCatching { faceDetector?.close() }
@@ -308,6 +382,33 @@ class HandGestureCameraService : Service() {
         )
         AppLogger.info("HandGesture", "HandGestureCameraService stopped.")
         super.onDestroy()
+    }
+
+    private fun startImuGuard() {
+        if (imuRegistered) return
+        val sm = sensorManager ?: return
+        val gyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        val linAccel = sm.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+            ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (gyro == null && linAccel == null) return
+        rideMotionGuard.reset()
+        latestGyroDegS = 0f
+        latestShockG = 0f
+        gyro?.let { sm.registerListener(imuListener, it, SensorManager.SENSOR_DELAY_GAME) }
+        linAccel?.let { sm.registerListener(imuListener, it, SensorManager.SENSOR_DELAY_GAME) }
+        imuRegistered = true
+    }
+
+    private fun stopImuGuard() {
+        if (!imuRegistered) return
+        runCatching { sensorManager?.unregisterListener(imuListener) }
+        imuRegistered = false
+        rideMotionGuard.reset()
+        _state.value = _state.value.copy(
+            isViolentMotionPaused = false,
+            violentPauseReason = "",
+            violentResumeCountdownSec = 0f
+        )
     }
 
     private fun startCameraThread() {
@@ -350,6 +451,7 @@ class HandGestureCameraService : Service() {
         motionClassifier.reset()
         headClassifier.reset()
         fingerClassifier.reset()
+        startImuGuard()
 
         val reader = ImageReader.newInstance(320, 240, ImageFormat.YUV_420_888, 2).apply {
             setOnImageAvailableListener({ r ->
@@ -420,6 +522,7 @@ class HandGestureCameraService : Service() {
     }
 
     private fun closeFrontCamera() {
+        stopImuGuard()
         runCatching { captureSession?.close() }
         captureSession = null
         runCatching { cameraDevice?.close() }
@@ -454,6 +557,23 @@ class HandGestureCameraService : Service() {
         val app = application as? AssistantApp
         val profile = _ridingProfile.value
         applySensitivityAndRidingValues(_headSensitivity.value, _handSensitivity.value, profile)
+
+        // IMU Violent-Motion Auto-Cancel Guard: skip gesture inference while off-road jolts/spins
+        // are active and auto-resume smoothly once calm riding persists for resumeDelaySec.
+        val guardStatus = rideMotionGuard.evaluateSample(
+            gyroDegPerSec = latestGyroDegS,
+            shockG = latestShockG,
+            timestampMs = timestampMs,
+            profile = profile
+        )
+        if (guardStatus.isPaused) {
+            motionClassifier.reset()
+            headClassifier.reset()
+            fingerClassifier.reset()
+            customGestureMatcher.reset()
+            return
+        }
+
         val customDefs = app?.preferences?.getCustomGestures().orEmpty()
 
         // 1. Lightweight optical-flow downsampled grid for Wave, Swipes, Custom Motion & Helmet Fallback

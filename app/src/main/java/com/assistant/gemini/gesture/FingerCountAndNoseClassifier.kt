@@ -127,7 +127,7 @@ class FingerCountAndNoseClassifier(
             smoothedLandmarks = raw
             return raw
         }
-        val alpha = (1.0f - 0.58f * damping).coerceIn(0.32f, 1.0f)
+        val alpha = (1.0f - 0.39f * damping).coerceIn(0.20f, 1.0f)
         val out = List(raw.size) { i ->
             NormalizedPoint(
                 x = prev[i].x + alpha * (raw[i].x - prev[i].x),
@@ -164,8 +164,8 @@ class FingerCountAndNoseClassifier(
                 sensitivity <= 0.80f -> (baseFrames + 1).coerceAtMost(5)
                 else -> baseFrames
             }
-            val dampingExtra = (vibrationDamping.coerceIn(0f, 1f) * 2.2f).toInt()
-            return (sensFrames + dampingExtra).coerceIn(2, 7)
+            val dampingExtra = (vibrationDamping.coerceIn(0f, RidingGestureProfile.MAX_VIBRATION_DAMPING) * 2.0f).toInt()
+            return (sensFrames + dampingExtra).coerceIn(2, 8)
         }
 
         fun distance(a: NormalizedPoint, b: NormalizedPoint): Float =

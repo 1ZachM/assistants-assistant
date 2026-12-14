@@ -77,15 +77,15 @@ class HandMotionClassifier(
         val damping = profile.clampedDamping
         val glovesFactor = if (profile.glovesMode) 0.86f else 1.0f
 
-        val effectivePixelDiff = (((pixelDiffThreshold + damping * 26f) * glovesFactor) / sens)
+        val effectivePixelDiff = (((pixelDiffThreshold + damping * 24f) * glovesFactor) / sens)
             .toInt()
-            .coerceIn(12, 82)
-        val effectiveMinActive = ((minActiveRatio * (1f + 0.45f * damping)) / sens)
-            .coerceIn(0.03f, 0.28f)
-        val effectiveSwipeTravel = ((0.24f * (1f + 0.35f * damping)) / kotlin.math.sqrt(sens.toDouble()).toFloat())
-            .coerceIn(0.14f, 0.48f)
-        val effectiveWaveRatio = ((0.14f * (1f + 0.40f * damping) * glovesFactor) / sens)
-            .coerceIn(0.06f, 0.34f)
+            .coerceIn(12, 98)
+        val effectiveMinActive = ((minActiveRatio * (1f + 0.35f * damping)) / sens)
+            .coerceIn(0.03f, 0.32f)
+        val effectiveSwipeTravel = ((0.24f * (1f + 0.28f * damping)) / kotlin.math.sqrt(sens.toDouble()).toFloat())
+            .coerceIn(0.14f, 0.56f)
+        val effectiveWaveRatio = ((0.14f * (1f + 0.32f * damping) * glovesFactor) / sens)
+            .coerceIn(0.06f, 0.38f)
 
         var changedCount = 0
         var sumX = 0L
@@ -108,15 +108,15 @@ class HandMotionClassifier(
 
         val activeRatio = changedCount.toFloat() / total.toFloat()
 
-        // Whole-frame motorcycle handlebar shake / pothole rejection:
-        // If nearly the entire camera frame moved at once under vibration damping, discard frame.
-        val maxGlobalShakeRatio = (0.86f - 0.22f * damping).coerceIn(0.62f, 0.92f)
+        // Whole-frame motorcycle handlebar shake / off-road pothole rejection:
+        // Tightens down to 0.50 at 200% off-road damping so violent background bounce is ignored.
+        val maxGlobalShakeRatio = (0.86f - 0.18f * damping).coerceIn(0.50f, 0.92f)
         if (damping > 0.15f && activeRatio >= maxGlobalShakeRatio) {
             return null
         }
 
-        // Drop stale samples older than window (slightly extended under damping for deliberate motion)
-        val windowMs = 650L + (damping * 250f).toLong()
+        // Drop stale samples older than window (extended under off-road damping for deliberate motion)
+        val windowMs = 650L + (damping * 200f).toLong().coerceAtMost(450L)
         while (recentSamples.isNotEmpty() && timestampMs - recentSamples.first().timestampMs > windowMs) {
             recentSamples.removeFirst()
         }
@@ -128,7 +128,7 @@ class HandMotionClassifier(
         val rawCx = (sumX.toFloat() / changedCount.toFloat()) / width.toFloat()
         val rawCy = (sumY.toFloat() / changedCount.toFloat()) / height.toFloat()
 
-        val alpha = (1.0f - 0.55f * damping).coerceIn(0.35f, 1.0f)
+        val alpha = (1.0f - 0.38f * damping).coerceIn(0.22f, 1.0f)
         val cx = emaCx?.let { it + alpha * (rawCx - it) } ?: rawCx
         val cy = emaCy?.let { it + alpha * (rawCy - it) } ?: rawCy
         emaCx = cx
@@ -136,7 +136,7 @@ class HandMotionClassifier(
 
         recentSamples.addLast(MotionSample(timestampMs, cx, cy, activeRatio))
 
-        val minSwipeSamples = 3 + (damping * 2f).toInt()
+        val minSwipeSamples = (3 + (damping * 1.8f).toInt()).coerceIn(3, 7)
         if (recentSamples.size < minSwipeSamples) return null
 
         val first = recentSamples.first()
@@ -149,7 +149,11 @@ class HandMotionClassifier(
         if (spanMs in 100L..windowMs) {
             val pathX = totalPathLength(recentSamples.map { it.cx })
             val pathY = totalPathLength(recentSamples.map { it.cy })
-            val minEfficiency = if (damping > 0.25f) 0.58f else 0.0f
+            val minEfficiency = when {
+                damping >= 1.15f -> 0.72f
+                damping > 0.25f -> 0.58f
+                else -> 0.0f
+            }
 
             if (abs(dy) >= effectiveSwipeTravel &&
                 abs(dy) > abs(dx) * 1.35f &&
@@ -170,7 +174,7 @@ class HandMotionClassifier(
         }
 
         // 2. Centered Wave / Palm Motion
-        val minWaveSamples = 4 + (damping * 2f).toInt()
+        val minWaveSamples = (4 + (damping * 1.8f).toInt()).coerceIn(4, 8)
         if (recentSamples.size >= minWaveSamples &&
             recentSamples.count { it.activeRatio >= effectiveWaveRatio } >= minWaveSamples
         ) {

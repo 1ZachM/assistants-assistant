@@ -68,14 +68,51 @@ enum class HandGestureType(val label: String) {
 
 /**
  * Motorcycle & rough-mount adaptation profile applied across head, hand-landmark,
- * and optical-flow gesture classifiers.
+ * optical-flow, and IMU gyro/shock gesture guard subsystems.
  */
 data class RidingGestureProfile(
     val helmetMode: Boolean = false,
     val glovesMode: Boolean = false,
-    /** 0.0f = Off, 1.0f = Maximum motorcycle handlebar vibration damping. */
-    val vibrationDamping: Float = 0.0f
+    /**
+     * Vibration damping level from `0.0f` (Off) up to `2.0f` (200% Extreme Off-Road / Whoops):
+     * - `0.00..0.35`: Light
+     * - `0.36..0.75`: Motorcycle Street
+     * - `0.76..1.15`: Rough Pavement / V-Twin
+     * - `1.16..1.60`: Motorcycle Off-Road / Gravel
+     * - `1.61..2.00`: Extreme Off-Road / Single-Track & Whoops
+     */
+    val vibrationDamping: Float = 0.0f,
+    /** Automatically cancel & pause gesture recognition during violent IMU gyro/shock events. */
+    val violentMotionAutoPauseEnabled: Boolean = true,
+    /** Gyroscope rotational velocity cutoff (deg/s) that triggers auto-pause (`60..360 deg/s`). */
+    val violentGyroThresholdDegPerSec: Float = DEFAULT_VIOLENT_GYRO_DEG_S,
+    /** Linear shock acceleration cutoff (G) that triggers auto-pause (`0.6..3.5 G`). */
+    val violentShockThresholdG: Float = DEFAULT_VIOLENT_SHOCK_G,
+    /** Seconds of calm IMU motion required before gestures auto-resume (`0.5..10.0s`). */
+    val violentMotionResumeDelaySec: Float = DEFAULT_VIOLENT_RESUME_SEC
 ) {
     val clampedDamping: Float
-        get() = vibrationDamping.coerceIn(0f, 1f)
+        get() = vibrationDamping.coerceIn(0f, MAX_VIBRATION_DAMPING)
+
+    val clampedGyroThresholdDegS: Float
+        get() = violentGyroThresholdDegPerSec.coerceIn(MIN_VIOLENT_GYRO_DEG_S, MAX_VIOLENT_GYRO_DEG_S)
+
+    val clampedShockThresholdG: Float
+        get() = violentShockThresholdG.coerceIn(MIN_VIOLENT_SHOCK_G, MAX_VIOLENT_SHOCK_G)
+
+    val clampedResumeDelaySec: Float
+        get() = violentMotionResumeDelaySec.coerceIn(MIN_VIOLENT_RESUME_SEC, MAX_VIOLENT_RESUME_SEC)
+
+    companion object {
+        const val MAX_VIBRATION_DAMPING = 2.0f
+        const val MIN_VIOLENT_GYRO_DEG_S = 60f
+        const val MAX_VIOLENT_GYRO_DEG_S = 360f
+        const val DEFAULT_VIOLENT_GYRO_DEG_S = 140f
+        const val MIN_VIOLENT_SHOCK_G = 0.6f
+        const val MAX_VIOLENT_SHOCK_G = 3.5f
+        const val DEFAULT_VIOLENT_SHOCK_G = 1.6f
+        const val MIN_VIOLENT_RESUME_SEC = 0.5f
+        const val MAX_VIOLENT_RESUME_SEC = 10.0f
+        const val DEFAULT_VIOLENT_RESUME_SEC = 1.5f
+    }
 }

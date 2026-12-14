@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.assistant.gemini.AssistantApp
+import com.assistant.gemini.data.AppPreferences
 import com.assistant.gemini.gesture.CameraGestureAction
 import com.assistant.gemini.gesture.CameraGestureRecorder
 import com.assistant.gemini.gesture.CustomGestureDefinition
@@ -60,6 +61,7 @@ import com.assistant.gemini.gesture.CustomGestureTriggerType
 import com.assistant.gemini.gesture.GesturePowerMode
 import com.assistant.gemini.gesture.HandGestureCameraService
 import com.assistant.gemini.gesture.MotionDirection
+import com.assistant.gemini.gesture.OffRoadCalibrationRecorder
 import com.assistant.gemini.gesture.RidingGestureProfile
 import com.assistant.gemini.overlay.FloatingBubbleFeature
 import com.assistant.gemini.overlay.FloatingBubbleOverlayService
@@ -257,28 +259,49 @@ fun HandGesturesAndFloatingBubblesCard(
                     )
                 }
 
-                // Motorcycle Riding Mode: Full-Face Helmet, Riding Gloves & Vibration Damping
+                // Motorcycle Riding Mode: Full-Face Helmet, Riding Gloves, 0-200% Off-Road Damping,
+                // Violent Gyro/Shock Auto-Cancel & Auto-Resume, and Off-Road Learning Mode
                 var helmetMode by remember { mutableStateOf(app.preferences.gestureHelmetMode) }
                 var glovesMode by remember { mutableStateOf(app.preferences.gestureGlovesMode) }
                 var vibrationDamping by remember { mutableFloatStateOf(app.preferences.gestureVibrationDamping) }
+                var violentAutoPause by remember { mutableStateOf(app.preferences.gestureViolentAutoPauseEnabled) }
+                var violentGyroCutoff by remember { mutableFloatStateOf(app.preferences.gestureViolentGyroThresholdDegS) }
+                var violentShockCutoff by remember { mutableFloatStateOf(app.preferences.gestureViolentShockThresholdG) }
+                var violentResumeSec by remember { mutableFloatStateOf(app.preferences.gestureViolentResumeDelaySec) }
+                var lastCalibSummary by remember { mutableStateOf(app.preferences.gestureLastOffRoadCalibrationSummary) }
+                var calibDurationSec by remember { mutableStateOf(30) }
+
+                val offRoadRecorder = remember { OffRoadCalibrationRecorder(context) }
+                val calibState by offRoadRecorder.state.collectAsState()
+                DisposableEffect(Unit) {
+                    onDispose { offRoadRecorder.cancel() }
+                }
 
                 fun pushRidingProfile() {
                     app.preferences.gestureHelmetMode = helmetMode
                     app.preferences.gestureGlovesMode = glovesMode
                     app.preferences.gestureVibrationDamping = vibrationDamping
+                    app.preferences.gestureViolentAutoPauseEnabled = violentAutoPause
+                    app.preferences.gestureViolentGyroThresholdDegS = violentGyroCutoff
+                    app.preferences.gestureViolentShockThresholdG = violentShockCutoff
+                    app.preferences.gestureViolentResumeDelaySec = violentResumeSec
                     HandGestureCameraService.updateRidingProfile(
                         RidingGestureProfile(
                             helmetMode = helmetMode,
                             glovesMode = glovesMode,
-                            vibrationDamping = vibrationDamping
+                            vibrationDamping = vibrationDamping,
+                            violentMotionAutoPauseEnabled = violentAutoPause,
+                            violentGyroThresholdDegPerSec = violentGyroCutoff,
+                            violentShockThresholdG = violentShockCutoff,
+                            violentMotionResumeDelaySec = violentResumeSec
                         )
                     )
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.surface)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Motorcycle Riding Mode (Helmet, Gloves & Vibration)",
+                        text = "Motorcycle & Off-Road Riding Mode (Helmet, Gloves, Gyro Guard)",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -287,24 +310,57 @@ fun HandGesturesAndFloatingBubblesCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         FilterChip(
-                            selected = helmetMode && glovesMode && vibrationDamping >= 0.55f,
-                            onClick = {
-                                helmetMode = true
-                                glovesMode = true
-                                vibrationDamping = 0.65f
-                                pushRidingProfile()
-                            },
-                            label = { Text("Motorcycle Preset") }
-                        )
-                        FilterChip(
                             selected = !helmetMode && !glovesMode && vibrationDamping <= 0.05f,
                             onClick = {
                                 helmetMode = false
                                 glovesMode = false
                                 vibrationDamping = 0.0f
+                                violentAutoPause = false
                                 pushRidingProfile()
                             },
-                            label = { Text("Normal Mode") }
+                            label = { Text("Normal") }
+                        )
+                        FilterChip(
+                            selected = helmetMode && glovesMode && vibrationDamping in 0.50f..0.85f,
+                            onClick = {
+                                helmetMode = true
+                                glovesMode = true
+                                vibrationDamping = 0.65f
+                                violentAutoPause = true
+                                violentGyroCutoff = 160f
+                                violentShockCutoff = 1.8f
+                                violentResumeSec = 1.2f
+                                pushRidingProfile()
+                            },
+                            label = { Text("Motorcycle Street") }
+                        )
+                        FilterChip(
+                            selected = helmetMode && glovesMode && vibrationDamping in 1.15f..1.65f,
+                            onClick = {
+                                helmetMode = true
+                                glovesMode = true
+                                vibrationDamping = 1.45f
+                                violentAutoPause = true
+                                violentGyroCutoff = 125f
+                                violentShockCutoff = 1.4f
+                                violentResumeSec = 2.0f
+                                pushRidingProfile()
+                            },
+                            label = { Text("Motorcycle Off-Road") }
+                        )
+                        FilterChip(
+                            selected = helmetMode && glovesMode && vibrationDamping > 1.65f,
+                            onClick = {
+                                helmetMode = true
+                                glovesMode = true
+                                vibrationDamping = 1.85f
+                                violentAutoPause = true
+                                violentGyroCutoff = 100f
+                                violentShockCutoff = 1.1f
+                                violentResumeSec = 2.5f
+                                pushRidingProfile()
+                            },
+                            label = { Text("Extreme Trail / Whoops") }
                         )
                     }
 
@@ -352,6 +408,7 @@ fun HandGesturesAndFloatingBubblesCard(
                         )
                     }
 
+                    // Expanded 0% - 200% Vibration Damping Slider (Street -> V-Twin -> Off-Road -> Extreme Off-Road)
                     Column {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -367,17 +424,284 @@ fun HandGesturesAndFloatingBubblesCard(
                         Slider(
                             value = vibrationDamping,
                             onValueChange = { value ->
-                                vibrationDamping = value
+                                vibrationDamping = ((value * 20f).roundToInt() / 20f).coerceIn(0f, RidingGestureProfile.MAX_VIBRATION_DAMPING)
                                 pushRidingProfile()
                             },
-                            valueRange = 0.0f..1.0f,
-                            steps = 9
+                            valueRange = 0.0f..RidingGestureProfile.MAX_VIBRATION_DAMPING,
+                            steps = 19
                         )
                         Text(
-                            text = "Applies 3-frame spike rejection, EMA smoothing, whole-frame handlebar buzz rejection, and stricter sustained-motion checks to eliminate false gestures on bumpy roads.",
+                            text = "0–75%: Street · 80–115%: Rough V-Twin · 120–160%: Motorcycle Off-Road (5-frame spike filter + tight shake rejection) · 165–200%: Extreme Single-Track / Whoops.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+
+                    // Violent Gyro / Shock Auto-Cancel & Fast Auto-Resume Guard
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Violent Gyro & Impact Auto-Cancel", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Uses your phone's gyroscope & accelerometer to instantly cancel gestures during violent off-road jolts, then quickly auto-resumes once the bike settles.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = violentAutoPause,
+                                onCheckedChange = {
+                                    violentAutoPause = it
+                                    pushRidingProfile()
+                                }
+                            )
+                        }
+
+                        if (violentAutoPause) {
+                            Column {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Violent Gyro Cutoff", style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        text = "${violentGyroCutoff.roundToInt()}°/s",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Slider(
+                                    value = violentGyroCutoff,
+                                    onValueChange = { raw ->
+                                        violentGyroCutoff = ((raw / 10f).roundToInt() * 10f).coerceIn(
+                                            RidingGestureProfile.MIN_VIOLENT_GYRO_DEG_S,
+                                            RidingGestureProfile.MAX_VIOLENT_GYRO_DEG_S
+                                        )
+                                        pushRidingProfile()
+                                    },
+                                    valueRange = RidingGestureProfile.MIN_VIOLENT_GYRO_DEG_S..RidingGestureProfile.MAX_VIOLENT_GYRO_DEG_S,
+                                    steps = 29
+                                )
+                            }
+
+                            Column {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Violent Impact Shock Cutoff", style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        text = String.format(Locale.US, "%.1f G", violentShockCutoff),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Slider(
+                                    value = violentShockCutoff,
+                                    onValueChange = { raw ->
+                                        violentShockCutoff = ((raw * 10f).roundToInt() / 10f).coerceIn(
+                                            RidingGestureProfile.MIN_VIOLENT_SHOCK_G,
+                                            RidingGestureProfile.MAX_VIOLENT_SHOCK_G
+                                        )
+                                        pushRidingProfile()
+                                    },
+                                    valueRange = RidingGestureProfile.MIN_VIOLENT_SHOCK_G..RidingGestureProfile.MAX_VIOLENT_SHOCK_G,
+                                    steps = 28
+                                )
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Auto-Resume After Calm Motion", style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        text = String.format(Locale.US, "%.1fs", violentResumeSec),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Slider(
+                                    value = violentResumeSec,
+                                    onValueChange = { raw ->
+                                        violentResumeSec = ((raw * 2f).roundToInt() / 2f).coerceIn(
+                                            RidingGestureProfile.MIN_VIOLENT_RESUME_SEC,
+                                            RidingGestureProfile.MAX_VIOLENT_RESUME_SEC
+                                        )
+                                        pushRidingProfile()
+                                    },
+                                    valueRange = RidingGestureProfile.MIN_VIOLENT_RESUME_SEC..RidingGestureProfile.MAX_VIOLENT_RESUME_SEC,
+                                    steps = 18
+                                )
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    AppPreferences.VIOLENT_RESUME_PRESETS_SEC.forEach { sec ->
+                                        FilterChip(
+                                            selected = kotlin.math.abs(violentResumeSec - sec) < 0.05f,
+                                            onClick = {
+                                                violentResumeSec = sec
+                                                pushRidingProfile()
+                                            },
+                                            label = { Text(String.format(Locale.US, "%.1fs", sec)) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (gestureState.isCameraActive) {
+                                Text(
+                                    text = if (gestureState.isViolentMotionPaused) {
+                                        String.format(
+                                            Locale.US,
+                                            "IMU Guard: PAUSED (%s · resuming in %.1fs)",
+                                            gestureState.violentPauseReason,
+                                            gestureState.violentResumeCountdownSec
+                                        )
+                                    } else {
+                                        String.format(
+                                            Locale.US,
+                                            "Live IMU: %.0f°/s · %.2f G (Clear)",
+                                            gestureState.liveGyroDegPerSec,
+                                            gestureState.liveShockG
+                                        )
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (gestureState.isViolentMotionPaused) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.secondary
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // Off-Road Learning / Calibration Mode
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Off-Road Learning & Calibration Mode",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Mount your phone on the bike and ride over your typical trail or rough road. Learning Mode measures live gyro & G-force spikes and calculates your exact Off-Road damping, gyro cutoff, shock cutoff, and resume timer.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(15 to "15s", 30 to "30s", 60 to "60s", 0 to "Free Ride").forEach { (sec, label) ->
+                                FilterChip(
+                                    selected = calibDurationSec == sec,
+                                    enabled = !calibState.isLearning,
+                                    onClick = { calibDurationSec = sec },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (!calibState.isLearning) {
+                                Button(onClick = { offRoadRecorder.startLearning(calibDurationSec) }) {
+                                    Text(if (calibState.recommendation != null) "Re-Learn Ride Profile" else "Start Off-Road Learning")
+                                }
+                            } else {
+                                Button(onClick = { offRoadRecorder.finishAndCalculate() }) {
+                                    Text("Stop & Calculate")
+                                }
+                                OutlinedButton(onClick = { offRoadRecorder.cancel() }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        }
+
+                        if (calibState.isLearning) {
+                            if (calibState.targetDurationSec > 0) {
+                                LinearProgressIndicator(
+                                    progress = { (calibState.elapsedSec / calibState.targetDurationSec.toFloat()).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "Learning %.0fs · Live: %.0f°/s · %.2fG · Peaks: %.0f°/s · %.2fG (%d samples)",
+                                    calibState.elapsedSec,
+                                    calibState.liveGyroDegS,
+                                    calibState.liveShockG,
+                                    calibState.peakGyroDegS,
+                                    calibState.peakShockG,
+                                    calibState.sampleCount
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        calibState.recommendation?.let { rec ->
+                            Text(
+                                text = "Calculated: ${rec.summaryText}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                            Button(
+                                onClick = {
+                                    helmetMode = true
+                                    glovesMode = true
+                                    vibrationDamping = rec.recommendedDamping
+                                    violentAutoPause = true
+                                    violentGyroCutoff = rec.recommendedGyroThresholdDegS
+                                    violentShockCutoff = rec.recommendedShockThresholdG
+                                    violentResumeSec = rec.recommendedResumeDelaySec
+                                    lastCalibSummary = rec.summaryText
+                                    app.preferences.gestureLastOffRoadCalibrationSummary = rec.summaryText
+                                    pushRidingProfile()
+                                }
+                            ) {
+                                Text("Apply Learned Off-Road Settings")
+                            }
+                        }
+
+                        if (!calibState.error.isNullOrBlank()) {
+                            Text(
+                                text = calibState.error!!,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        } else if (lastCalibSummary.isNotBlank() && calibState.recommendation == null) {
+                            Text(
+                                text = "Last learned: $lastCalibSummary",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
 
@@ -1287,12 +1611,14 @@ private fun BuildCustomGestureDialog(
 }
 
 private fun formatVibrationDampingLabel(damping: Float): String {
-    val pct = (damping.coerceIn(0f, 1f) * 100f).roundToInt()
+    val pct = (damping.coerceIn(0f, RidingGestureProfile.MAX_VIBRATION_DAMPING) * 100f).roundToInt()
     val tier = when {
         pct <= 5 -> "Off"
         pct <= 35 -> "Light"
-        pct <= 70 -> "Motorcycle Street"
-        else -> "Heavy V-Twin / Off-Road"
+        pct <= 75 -> "Motorcycle Street"
+        pct <= 115 -> "Rough V-Twin"
+        pct <= 160 -> "Motorcycle Off-Road"
+        else -> "Extreme Off-Road"
     }
     return "$tier ($pct%)"
 }
